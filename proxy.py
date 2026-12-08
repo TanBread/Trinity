@@ -14,10 +14,11 @@ import time
 import urllib.request
 import urllib.error
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from threading import Lock, Thread
+from threading import Lock, Thread, Timer
 
 import migrate
 import recall
+import index
 
 PROXY_PORT = 11435
 OLLAMA_URL = "http://localhost:11434"
@@ -162,6 +163,37 @@ def idle_checker():
                 save_summaries_to_disk()
             elif idle < IDLE_TIMEOUT_SEC and conversation_state["on_disk"]:
                 load_summaries_from_disk()
+
+
+def record_metric(prompt_tokens, completion_tokens, tps=None,
+                  window_tokens=0, window_messages=0, model=""):
+    """Append one line to metrics.jsonl (append-only, like everything else).
+    Feeds the dashboard: per-message tps, daily totals, window size."""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "model": model,
+            "prompt": prompt_tokens,
+            "completion": completion_tokens,
+            "tps": round(tps, 1) if tps else None,
+            "window_tokens": window_tokens,
+            "window_messages": window_messages,
+        }
+        with open(os.path.join(STATE_DIR, "metrics.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def index_loop():
+    """Background indexer: keeps FTS5 current as containers land (quiet)."""
+    while True:
+        time.sleep(60)
+        try:
+            index.index_new(quiet=True)
+        except Exception as e:
+            print(f"  index loop: {e}")
 
 
 def approx_tokens(text):
@@ -465,6 +497,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
         state["request_count"] += 1
         print(f"  [{state['request_count']}] in:{openai_resp['usage']['prompt_tokens']:,} out:{openai_resp['usage']['completion_tokens']:,} | total: {state['total_prompt_tokens']:,} prompt + {state['total_completion_tokens']:,} completion")
 
+        eval_count = ollama_resp.get("eval_count", 0)
+        eval_dur = ollama_resp.get("eval_duration", 0)
+        tps = (eval_count / (eval_dur / 1e9)) if eval_count and eval_dur else None
+        record_metric(
+            prompt_tokens=openai_resp["usage"]["prompt_tokens"],
+            completion_tokens=openai_resp["usage"]["completion_tokens"],
+            tps=tps,
+            window_tokens=state["total_approx_tokens"],
+            window_messages=len(state["messages"]),
+            model=data.get("model", ""),
+        )
+
         resp_body = json.dumps(openai_resp).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -500,9 +544,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             if chunk.get("done"):
                                 eval_count = chunk.get("eval_count", 0)
                                 eval_dur = chunk.get("eval_duration", 0)
-                                if eval_count > 0 and eval_dur > 0:
-                                    tps = eval_count / (eval_dur / 1e9)
+                                tps = (eval_count / (eval_dur / 1e9)) if eval_count > 0 and eval_dur > 0 else None
+                                if tps:
                                     print(f"  T/S: {tps:.1f} | tokens: {eval_count} | prompt eval: {chunk.get('prompt_eval_count', 0)}")
+                                record_metric(
+                                    prompt_tokens=chunk.get("prompt_eval_count", 0),
+                                    completion_tokens=eval_count,
+                                    tps=tps,
+                                    window_tokens=conversation_state.get("total_approx_tokens", 0),
+                                    window_messages=len(conversation_state.get("messages", [])),
+                                    model=data.get("model", ""),
+                                )
                                 continue
                             delta = chunk.get("message", {})
                             if "tool_calls" in delta:
@@ -580,6 +632,30 @@ def main():
     print(f"Forwarding to Ollama at {OLLAMA_URL}")
     print(f"Mode: {mode} | Context: {context_limit:,} tokens")
     print(f"RAM: {max_ram}GB ({pct}% of {total_ram}GB) | Idle timeout: {IDLE_TIMEOUT_SEC // 60}min")
+
+    if os.environ.get("TRINITY_AUTO_UPDATE", "0") == "1":
+        try:
+            import updater
+            res = updater.check(force=True)
+            if res.get("update_available"):
+                print("  update: newer commit found - pulling...")
+                print("  " + str(updater.apply().get("output", "")).strip())
+        except Exception as e:
+            print(f"  update check failed: {e}")
+
+    if MEMORY_ENABLED:
+        Thread(target=index_loop, daemon=True).start()
+
+    if os.environ.get("TRINITY_DASHBOARD", "1") != "0":
+        try:
+            import dashboard
+            Thread(target=dashboard.start_dashboard, daemon=True).start()
+            if os.environ.get("TRINITY_DASHBOARD_OPEN", "1") != "0":
+                Timer(1.5, lambda: __import__("webbrowser").open(dashboard.url())).start()
+            print(f"Dashboard: {dashboard.url()}")
+        except Exception as e:
+            print(f"  dashboard failed to start: {e}")
+
     print("Press Ctrl+C to stop\n")
 
     idle_thread = Thread(target=idle_checker, daemon=True)

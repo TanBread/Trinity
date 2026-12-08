@@ -58,6 +58,27 @@ Then point OpenCode (or any OpenAI client) at `http://localhost:11435`.
 | `TRINITY_STORE` | `%APPDATA%\Trinity\store` | store root — any local/mounted folder |
 | `TRINITY_MEMORY` | `1` | `0` disables migration (legacy summarization) |
 | `TRINITY_PROJECT` | `default` | project tag written into container names |
+| `TRINITY_DASHBOARD` | `1` | `0` disables the web dashboard |
+| `TRINITY_DASHBOARD_OPEN` | `1` | `0` don't auto-open the browser |
+| `TRINITY_DASHBOARD_PORT` | `11436` | dashboard port |
+| `TRINITY_AUTO_UPDATE` | `0` | `1` = check + pull on startup |
+
+## Dashboard
+
+Starting the proxy also starts **the dashboard** (`http://127.0.0.1:11436`,
+auto-opens) — a fully offline web UI (no CDN, stdlib only):
+
+- **Memory recorded** · **tokens today** · **live window** with a % bar
+- **KV rent avoided** — what your history *would* cost as attention vs. what it costs as text
+- **Tokens/sec** per message (last + 50-msg average + sparkline)
+- **Storage used**, 14-day tokens/day chart, recent sessions
+- **Search the store** — BM25 recall over every message you've ever sent
+- **Update banner** — checks GitHub, one click to pull the latest
+
+Want to see it populated before using it for real? `python demo.py` seeds a
+throwaway store (your real one is never touched) and opens the tour.
+
+Standalone: `python dashboard.py` works even when the proxy is off.
 
 ## The store
 
@@ -79,6 +100,9 @@ is **derived and rebuildable** — the files remain the source of truth.
 - `migrate.py` — the 99% handoff + reconcile (tool-pair-safe eviction)
 - `index.py` — SQLite FTS5/BM25 index, incremental
 - `recall.py` — store overview (Layer 1) + coarse-to-fine recall (Layer 2)
+- `dashboard.py` — the web dashboard (:11436, offline, read-only)
+- `updater.py` — GitHub update check + one-click pull
+- `demo.py` — seeds a throwaway store for the UI tour
 
 **Tuner (from TinyTuner):**
 - `proxy.py` — the OpenAI-compatible proxy (the memory substrate)
@@ -86,15 +110,17 @@ is **derived and rebuildable** — the files remain the source of truth.
 - `hardware.py` / `optimizer.py` — GPU detection + rules engine
 - `script_generator.py` / `refresh_config.py` — conversion + OpenCode config
 
-**Tests:** `test_store.py` · `test_index.py` · `test_migrate.py` · `test_e2e.py`
-(run all four — the e2e spins a fake Ollama and drives the real proxy)
+**Tests:** `test_store.py` · `test_index.py` · `test_migrate.py` · `test_e2e.py` ·
+`test_dashboard.py` (run all five — the e2e drives the real proxy against a fake
+Ollama; the dashboard suite spins the server on an ephemeral port)
 
 ## Status
 
 Dev version — the memory core works end-to-end (migration, recall, reconcile,
-overview injection, all green). Next: recall-as-a-tool face, Trinity Journal
-(day manifests), Drive/Samba validation, per-session keying. See the strategy
-doc for the full roadmap (Phase 0–3).
+overview injection, per-message tps metrics) **and the dashboard + auto-update
+are live**. Next: recall-as-a-tool face, Trinity Journal (day manifests),
+Drive/Samba validation, per-session keying. See the strategy doc (§14) for the
+roadmap and parked dashboard ideas.
 
 ## License
 

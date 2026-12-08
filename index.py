@@ -52,7 +52,7 @@ def _meta_fields(name):
     return "unknown", "unknown"
 
 
-def index_file(conn, path, root=None):
+def index_file(conn, path, root=None, quiet=False):
     """Index one container (one row per message). Files are immutable, so a
     path in meta means 'already indexed' - never re-indexes."""
     root = root or STORE_ROOT
@@ -74,11 +74,12 @@ def index_file(conn, path, root=None):
             )
     conn.execute("INSERT INTO meta (path, indexed_at) VALUES (?,?)", (rel, now))
     conn.commit()
-    print(f"  index: +{len(messages)} rows  {rel}")
+    if not quiet:
+        print(f"  index: +{len(messages)} rows  {rel}")
     return True
 
 
-def index_new(root=None, db_path=None):
+def index_new(root=None, db_path=None, quiet=False):
     """Walk the store, index every container we haven't seen. Incremental by
     construction (immutable files). Returns count of files indexed."""
     root = root or STORE_ROOT
@@ -87,9 +88,9 @@ def index_new(root=None, db_path=None):
     try:
         for day in list_days(root):
             for name in list_sessions(day, root):
-                if index_file(conn, os.path.join(root, day, name), root):
+                if index_file(conn, os.path.join(root, day, name), root, quiet=quiet):
                     count += 1
-        if count == 0:
+        if count == 0 and not quiet:
             print("  index: up to date")
         return count
     finally:
