@@ -1,141 +1,100 @@
-# TinyTuner
+# Trinity
 
-Model Optimization Toolkit — Get the best performance from any model on your hardware.
+### Three tiers. One memory.
+*Eavesdropping with a filing cabinet and a typewriter.*
 
-## What it does
+**Trinity** is an OpenAI-compatible memory proxy that sits between your coding
+agent (OpenCode, Continue, anything that speaks the OpenAI API) and Ollama.
+Your model's history stops dying with the process: at 99% of the context
+window, old turns are migrated **verbatim** — not summarized, not lossy, not
+destroyed — into a day-sharded text store, and pulled back on demand.
 
-Takes your hardware specs and model size → outputs optimal quantization, context length, and conversion commands for max tokens/sec.
+## The problem
 
-## Quick Start
+Local models keep history in **KV cache**: ~128 KB *per token* of VRAM. At 128k
+context that's ~16 GB holding nothing but conversation — model-specific,
+unsearchable, and it dies with the process. The same history as **text** costs
+~4 bytes/token.
 
-```bash
-python main.py
+| | KV cache | Trinity store |
+|---|---|---|
+| 960M letters of history | **~31 TB** | **~1 GB** |
+| Who can read it | only that model, that GPU | anything that reads text |
+| Survives restart / model switch | no | **yes** |
+
+**Intelligence is rented. Memory is owned.**
+
+## How it works
+
+```
+OpenCode ──► Trinity proxy (:11435) ──► Ollama (:11434)
+                   │
+                   ├─ 99% of window → migrate oldest turns VERBATIM
+                   │      → store/2026-12-08/143022_<model>_<project>.md
+                   ├─ every request → inject store overview (~200 tokens)
+                   └─ trinity_recall(query) → BM25 (SQLite FTS5) → day → session
 ```
 
-## Features
+- **Files are the truth** — append-only, human-readable, sync-safe (Drive/Samba
+  mounts work: point `TRINITY_STORE` at any folder)
+- **Tool-call safe** — an assistant `tool_calls` block never separates from its
+  results, even mid-migration
+- **The window is ours** — clients resend full history every request; the proxy
+  reconciles so nothing is ever migrated twice
+- **Never blocks an answer** — recall miss → the model researches, as usual
 
-- Auto-detect GPU and VRAM
-- Recommend quantization level (Q2_K through Q8_0)
-- Support GGUF, GPTQ, AWQ, EXL2, TensorRT formats
-- Optimal context length for your VRAM
-- GPU layer offloading recommendations
-- Generate conversion scripts
-- Generate Ollama Modelfiles
-- Estimated tokens/sec
-
-## Example Output
+## Quick start
 
 ```
-=== TinyTuner ===
-Model Optimization Toolkit
-
-Detected: NVIDIA GeForce RTX 5070 Ti Laptop GPU
-VRAM: 11GB
-Driver: 560.94
-
-Select model number (or enter custom size in B): 9
-Using: custom-9b (9.0B)
-
-Optimize for (speed/quality/balanced): speed
-
-=== Optimization Results ===
-Model: custom-9b (9.0B) | VRAM: 11GB | Goal: speed
--------------------------------------------------------
-Quantization:     Q4_0
-Estimated size:   4.5GB
-GPU layers:       -1 (Full GPU offload)
-Context length:   8,192
-Batch size:       128
-Threads:          1
-Supported formats: GGUF, GPTQ
-Est. tokens/sec:  ~90
+python proxy.py [context_limit] [desktop|server]
 ```
 
-## Supported Hardware
+Then point OpenCode (or any OpenAI client) at `http://localhost:11435`.
 
-- NVIDIA GPUs (via nvidia-smi)
-- Any VRAM size (4GB - 24GB+)
+**Environment:**
 
-## Supported Quantization Formats
+| Var | Default | Meaning |
+|---|---|---|
+| `TRINITY_STORE` | `%APPDATA%\Trinity\store` | store root — any local/mounted folder |
+| `TRINITY_MEMORY` | `1` | `0` disables migration (legacy summarization) |
+| `TRINITY_PROJECT` | `default` | project tag written into container names |
 
-| Format | Best For |
-|--------|----------|
-| GGUF | CPU/GPU with llama.cpp, Ollama |
-| GPTQ | GPU with Hugging Face transformers |
-| AWQ | GPU with Hugging Face transformers |
-| EXL2 | High-end GPU with exllamav2 |
-| TensorRT | NVIDIA GPU with max speed |
+## The store
 
-## Supported Models (Tools + Ollama)
+```
+store/
+└── 2026-12-08/
+    ├── 091533_claude-sonnet-4-5_voila.md    ← HHMMSS_model_project
+    └── 143022_qwen3-8b-q4_K_M_voila.md
+```
 
-Models with tool calling support available on Ollama (sizes under 20B).
-
-### Tools + Thinking + Vision
-
-| Model | Sizes | Pulls |
-|-------|-------|-------|
-| qwen3.5 | 0.8b, 2b, 4b, 9b | 19.4M |
-| qwen3-vl | 2b, 4b, 8b | 5.7M |
-| gemma4 | e2b, e4b, 12b | 24.2M |
-
-### Tools + Thinking
-
-| Model | Sizes | Pulls |
-|-------|-------|-------|
-| qwen3 | 0.6b, 1.7b, 4b, 8b, 14b | 36.3M |
-| deepseek-r1 | 1.5b, 7b, 8b, 14b | 92.4M |
-| lfm2.5 | 8b | — |
-| lfm2.5-thinking | 1.2b | — |
-| olmo-3 | 7b | — |
-| granite4.1-guardian | 8b | — |
-
-### Tools + Vision
-
-| Model | Sizes | Pulls |
-|-------|-------|-------|
-| ministral-3 | 3b, 8b, 14b | — |
-| granite3.2-vision | 2b | — |
-
-### Tools Only
-
-| Model | Sizes | Pulls |
-|-------|-------|-------|
-| qwen2.5 | 0.5b, 1.5b, 3b, 7b, 14b | 39.3M |
-| qwen2.5-coder | 0.5b, 1.5b, 3b, 7b, 14b | 21M |
-| qwen2 | 0.5b, 1.5b, 7b | 6.2M |
-| llama3.1 | 8b | 119.2M |
-| llama3.2 | 1b, 3b | 82.4M |
-| mistral | 7b | 33.3M |
-| mistral-nemo | 12b | — |
-| cogito | 3b, 8b, 14b | — |
-| command-r7b | 7b | — |
-| command-r7b-arabic | 7b | — |
-| functiongemma | 270m | — |
-| granite3-dense | 2b, 8b | — |
-| granite3-moe | 1b, 3b | — |
-| granite3.1-dense | 2b, 8b | — |
-| granite3.1-moe | 1b, 3b | — |
-| granite3.2 | 2b, 8b | — |
-| granite3.3 | 2b, 8b | — |
-| granite4 | 350m, 1b, 3b | — |
-| granite4.1 | 3b, 8b | — |
-| hermes3 | 3b, 8b | — |
-| llama3-groq-tool-use | 8b | — |
-| phi4-mini | 3.8b | — |
-| rnj-1 | 8b | — |
-| smollm2 | 135m, 360m, 1.7b | — |
-| ornith | 9b | — |
-| aya-expanse | 8b | — |
+Zero-padded 24h timestamps sort chronologically; filter by wildcard for a
+model, a project, or a day. The index (`trinity_index.db`, SQLite FTS5/BM25)
+is **derived and rebuildable** — the files remain the source of truth.
 
 ## Files
 
-- `main.py` - Main entry point
-- `hardware.py` - GPU detection
-- `optimizer.py` - Optimization rules engine
-- `proxy.py` - OpenAI-compatible summarization proxy for OpenCode
-- `script_generator.py` - Conversion script generation
-- `refresh_config.py` - Refresh OpenCode config with installed models
-- `test_optimizer.py` - Test cases
+**Memory core (new):**
+- `store.py` — day-sharded verbatim containers (naming, append, parse-back)
+- `migrate.py` — the 99% handoff + reconcile (tool-pair-safe eviction)
+- `index.py` — SQLite FTS5/BM25 index, incremental
+- `recall.py` — store overview (Layer 1) + coarse-to-fine recall (Layer 2)
+
+**Tuner (from TinyTuner):**
+- `proxy.py` — the OpenAI-compatible proxy (the memory substrate)
+- `main.py` — interactive CLI
+- `hardware.py` / `optimizer.py` — GPU detection + rules engine
+- `script_generator.py` / `refresh_config.py` — conversion + OpenCode config
+
+**Tests:** `test_store.py` · `test_index.py` · `test_migrate.py` · `test_e2e.py`
+(run all four — the e2e spins a fake Ollama and drives the real proxy)
+
+## Status
+
+Dev version — the memory core works end-to-end (migration, recall, reconcile,
+overview injection, all green). Next: recall-as-a-tool face, Trinity Journal
+(day manifests), Drive/Samba validation, per-session keying. See the strategy
+doc for the full roadmap (Phase 0–3).
 
 ## License
 

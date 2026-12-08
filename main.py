@@ -88,7 +88,7 @@ def create_optimized_model(base_model, config, new_name):
 
     modelfile = "\n".join(lines) + "\n"
 
-    modelfile_path = os.path.join(os.environ.get("TEMP", "."), "TinyTuner_Modelfile")
+    modelfile_path = os.path.join(os.environ.get("TEMP", "."), "Trinity_Modelfile")
     with open(modelfile_path, "w") as f:
         f.write(modelfile)
 
@@ -283,7 +283,7 @@ def update_opencode_config(model_name, context_limit):
         "provider": {
             "ollama": {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "Ollama (local via TinyTuner)",
+                "name": "Ollama (local via Trinity)",
                 "options": {
                     "baseURL": "http://localhost:11435/v1"
                 },
@@ -300,7 +300,7 @@ def update_opencode_config(model_name, context_limit):
 
 
 def main():
-    print("=== TinyTuner ===\n")
+    print("=== Trinity ===\n")
 
     hardware = detect_hardware()
     print(f"GPU:  {hardware['gpu_name']} ({hardware['vram_gb']}GB VRAM)")
@@ -359,7 +359,7 @@ def main():
     if config.get("use_summarizer"):
         print(f"Summarizer:    Self-summarize | Effective ~{config['effective_context']:,} tokens")
 
-    optimized_name = f"{model_name}-tinytuner"
+    optimized_name = f"{model_name}-trinity"
     print(f"\n--- Applying ---")
 
     if not create_optimized_model(model_name, config, optimized_name):

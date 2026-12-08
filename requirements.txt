@@ -1,3 +1,2 @@
-# TinyTuner dependencies
-# No external dependencies needed for v1
-# Uses only Python standard library + nvidia-smi
+# Trinity dependencies
+# No external dependencies needed - Python standard library only

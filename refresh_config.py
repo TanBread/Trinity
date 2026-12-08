@@ -42,7 +42,7 @@ def main():
     model_dict = {}
     for m in models:
         size = get_model_size(m)
-        ctx = 65536 if "tinytuner" in m or "coder" in m else 8192
+        ctx = 65536 if "trinity" in m or "coder" in m else 8192
         model_dict[m] = {
             "name": m,
             "limit": {"context": ctx, "output": min(ctx // 4, 8192)}
@@ -54,7 +54,7 @@ def main():
         "provider": {
             "ollama": {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "Ollama (local via TinyTuner)",
+                "name": "Ollama (local via Trinity)",
                 "options": {"baseURL": OLLAMA_URL},
                 "models": model_dict
             }

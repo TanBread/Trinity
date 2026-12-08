@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-TinyTuner Summarization Proxy
-Sits between OpenCode and Ollama. Auto-summarizes context when it gets too long.
+Trinity Memory Proxy
+Sits between OpenCode and Ollama. Eavesdropping with a filing cabinet and
+a typewriter: migrates history VERBATIM to a day-sharded store at 99% of the
+window, injects the store overview, never summarizes unless asked to fall back.
 OpenCode connects to this on port 11435, this forwards to Ollama on 11434.
 """
 
@@ -14,6 +16,9 @@ import urllib.error
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Lock, Thread
 
+import migrate
+import recall
+
 PROXY_PORT = 11435
 OLLAMA_URL = "http://localhost:11434"
 MAX_SUMMARY_RAM_PCT = {"desktop": 0.30, "server": 0.75}
@@ -22,7 +27,9 @@ MAX_STATE_FILE_MB = 32 * 1024
 BYTES_PER_TOKEN = 150
 IDLE_TIMEOUT_SEC = 30 * 60
 NO_TOOLS_MODELS = ["gemma2", "codellama", "phi3", "mixtral"]
-STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "TinyTuner")
+MEMORY_ENABLED = os.environ.get("TRINITY_MEMORY", "1") != "0"
+MEMORY_PROJECT = os.environ.get("TRINITY_PROJECT", "default")
+STATE_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Trinity")
 STATE_FILE = os.path.join(STATE_DIR, "proxy_state.json")
 SUMMARY_DIR = os.path.join(STATE_DIR, "summaries")
 
@@ -283,7 +290,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         elif self.path == "/":
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"TinyTuner Proxy running")
+            self.wfile.write(b"Trinity proxy running")
         else:
             self.send_response(404)
             self.end_headers()
@@ -344,18 +351,31 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     msg.pop("tool_call_id", None)
 
         with conversation_lock:
-            token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
             state = conversation_state
-
-            needs_summary = token_count > state.get("context_limit", 32768)
+            context_limit = state.get("context_limit", 32768)
             summarized = False
 
-            if needs_summary:
-                messages, summarized = maybe_summarize(
-                    messages, model, state.get("context_limit", 32768)
+            if MEMORY_ENABLED:
+                # v4: our window is the truth - cut resent history to it, then
+                # migrate verbatim at 99% (lossy summarize = safety fallback only)
+                messages = migrate.reconcile(messages, state.get("messages") or [])
+                token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
+                messages, migrated, _ = migrate.maybe_migrate(
+                    messages, context_limit, model or "unknown", MEMORY_PROJECT
                 )
-                if summarized:
+                if migrated:
                     token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
+                    summarized = True  # window shrank -> persist it
+                elif token_count > context_limit:
+                    messages, summarized = maybe_summarize(messages, model, context_limit)
+                    if summarized:
+                        token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
+            else:
+                token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
+                if token_count > context_limit:
+                    messages, summarized = maybe_summarize(messages, model, context_limit)
+                    if summarized:
+                        token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
 
             state["messages"] = messages
             state["total_approx_tokens"] = token_count
@@ -365,10 +385,24 @@ class ProxyHandler(BaseHTTPRequestHandler):
         roles = [m.get("role", "?") for m in messages]
         print(f"  Messages: {roles}")
 
+        # Layer 1: always-on store overview - injected per request, never persisted
+        outgoing = messages
+        if MEMORY_ENABLED:
+            try:
+                overview = recall.overview()
+                if overview and overview != "[Trinity store: empty]":
+                    block = {"role": "system", "content": overview}
+                    if outgoing and outgoing[0].get("role") == "system":
+                        outgoing = [outgoing[0], block] + outgoing[1:]
+                    else:
+                        outgoing = [block] + outgoing
+            except Exception as e:
+                print(f"  overview error: {e}")
+
         if stream:
-            self.handle_chat_stream(data, messages, needs_tools_strip)
+            self.handle_chat_stream(data, outgoing, needs_tools_strip)
         else:
-            self.handle_chat_sync(data, messages, needs_tools_strip)
+            self.handle_chat_sync(data, outgoing, needs_tools_strip)
 
     def handle_chat_sync(self, data, messages, strip_tools=False):
         data["messages"] = messages
@@ -407,7 +441,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             print(f"  Model returned {len(message['tool_calls'])} tool call(s)")
 
         openai_resp = {
-            "id": "chatcmpl-tinytuner",
+            "id": "chatcmpl-trinity",
             "object": "chat.completion",
             "model": data.get("model", ""),
             "choices": [{
@@ -482,7 +516,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             else:
                                 delta.pop("role", None)
                             openai_chunk = {
-                                "id": "chatcmpl-tinytuner",
+                                "id": "chatcmpl-trinity",
                                 "object": "chat.completion.chunk",
                                 "model": data.get("model", ""),
                                 "choices": [{
@@ -500,7 +534,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 if saw_tool_calls:
                     print(f"  Model streamed tool calls")
                 done_chunk = {
-                    "id": "chatcmpl-tinytuner",
+                    "id": "chatcmpl-trinity",
                     "object": "chat.completion.chunk",
                     "model": data.get("model", ""),
                     "choices": [{
@@ -542,7 +576,7 @@ def main():
     pct = int(MAX_SUMMARY_RAM_PCT.get(mode, 0.30) * 100)
 
     server = HTTPServer(("127.0.0.1", PROXY_PORT), ProxyHandler)
-    print(f"TinyTuner Proxy running on http://127.0.0.1:{PROXY_PORT}")
+    print(f"Trinity proxy running on http://127.0.0.1:{PROXY_PORT}")
     print(f"Forwarding to Ollama at {OLLAMA_URL}")
     print(f"Mode: {mode} | Context: {context_limit:,} tokens")
     print(f"RAM: {max_ram}GB ({pct}% of {total_ram}GB) | Idle timeout: {IDLE_TIMEOUT_SEC // 60}min")

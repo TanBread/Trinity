@@ -3,3 +3,7 @@ __pycache__/
 *.pyo
 proxy_state.json
 *.summaries
+
+# trinity runtime data (default home is %APPDATA%\Trinity)
+store/
+trinity_index.db
