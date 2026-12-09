@@ -14,23 +14,8 @@ MOCK = r"""
 const MOCK = {
   store: {
     total_tokens: 1284500, total_bytes: 5242880, extra_bytes: 4980736,
-    sessions: 47, days: 14, projects: ["trinity", "spyder", "voila"],
-    by_day: {
-      "2026-11-25": {"tokens": 41200, "bytes": 168000, "sessions": 3},
-      "2026-11-26": {"tokens": 58900, "bytes": 231000, "sessions": 4},
-      "2026-11-27": {"tokens": 22400, "bytes": 91000, "sessions": 2},
-      "2026-11-28": {"tokens": 76300, "bytes": 298000, "sessions": 5},
-      "2026-11-29": {"tokens": 65100, "bytes": 254000, "sessions": 4},
-      "2026-11-30": {"tokens": 33800, "bytes": 137000, "sessions": 3},
-      "2026-12-01": {"tokens": 89200, "bytes": 341000, "sessions": 6},
-      "2026-12-02": {"tokens": 71600, "bytes": 279000, "sessions": 5},
-      "2026-12-03": {"tokens": 54700, "bytes": 218000, "sessions": 4},
-      "2026-12-04": {"tokens": 98300, "bytes": 372000, "sessions": 6},
-      "2026-12-05": {"tokens": 84500, "bytes": 326000, "sessions": 5},
-      "2026-12-06": {"tokens": 61900, "bytes": 243000, "sessions": 4},
-      "2026-12-07": {"tokens": 112400, "bytes": 421000, "sessions": 7},
-      "2026-12-08": {"tokens": 67400, "bytes": 262000, "sessions": 4}
-    },
+    sessions: 47, days: 30, projects: ["trinity", "spyder", "voila"],
+    by_day: __BY_DAY__,
     by_project: {"trinity": 812000, "spyder": 340500, "voila": 132000},
     by_model: {"qwen3-8b": 702000, "claude-sonnet-4-5": 380500, "glm-4.5-air": 202000},
     recent: [
@@ -43,7 +28,7 @@ const MOCK = {
     ]
   },
   window: {
-    tokens: 18400, messages: 42, limit: 65536,
+    tokens: 18400, messages: 42, limit: 65536, words: 2760,
     summaries: { count: 3, tokens: 1840 },
     series: [3100,4200,5600,6900,8100,9400,10600,11900,4100,5300,6800,8200,
       9700,11200,12600,5100,6400,7900,9300,10800,12100,4700,6100,7600,9100,
@@ -61,14 +46,19 @@ const MOCK = {
   },
   metrics: {
     requests: 312, today_tokens: 67400, total_tokens: 1240500,
-    tps_last: 42.7, tps_avg: 39.8,
+    tps_last: 42.7, tps_avg: 39.8, tps_avg_24h: 40.6,
     tps_series: [36.2,38.9,41.5,37.4,44.1,40.8,35.6,39.9,43.2,41.0,38.1,42.5,
       39.4,36.8,44.6,40.2,37.9,41.8,43.9,38.4,35.1,40.5,42.2,39.7,37.2,41.3,
       44.8,40.9,38.6,42.0,39.1,36.4,43.5,41.7,38.8,40.1,42.9,37.6,41.1,42.7],
     total_prompt: 980500, total_completion: 260000,
     today_hourly: {"08": 4100, "09": 8900, "10": 12400, "11": 7600,
       "12": 5200, "13": 14800, "14": 9400, "15": 5000},
-    last_hour: { "tokens": 14800, "tps_avg": 41.3, "records": 18 }
+    last_hour: { "tokens": 14800, "tps_avg": 41.3, "records": 18 },
+    usage: { days: 23, avg_day: 53935, avg_week: 377545, avg_month: 1618050,
+      tokens_24h: 67400, tok_per_hour: 8900, active_hours_24h: 8 },
+    by_model_usage: {"qwen3-8b": 702000, "claude-sonnet-4-5": 380500,
+      "glm-4.5-air": 158000},
+    user_words_avg: 84
   },
   health: { ollama: true },
   paths: {
@@ -81,6 +71,23 @@ const MOCK = {
 
 OLD_FETCH = 'try { d = await (await fetch("/api/stats")).json(); } catch(e) { return; }'
 NEW_FETCH = 'try { d = await (await fetch("/api/stats")).json(); } catch(e) { d = MOCK; }'
+
+# 30 days of plausible per-day data for the chart
+import random
+from datetime import date, timedelta
+random.seed(7)
+_by_day = {}
+_end = date(2026, 12, 8)
+for _i in range(30):
+    _d = _end - timedelta(days=29 - _i)
+    _by_day[_d.isoformat()] = {
+        "tokens": random.randint(18000, 120000),
+        "bytes": random.randint(72000, 470000),
+        "sessions": random.randint(1, 7),
+    }
+
+import json as _json
+MOCK = MOCK.replace("__BY_DAY__", _json.dumps(_by_day))
 
 html = dashboard.HTML
 assert OLD_FETCH in html, "fetch line changed - update make_preview.py"

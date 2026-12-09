@@ -109,7 +109,7 @@ def store_stats():
         "sessions": sessions,
         "days": len(days),
         "projects": sorted(projects),
-        "by_day": {d: by_day[d] for d in sorted(by_day)[-14:]},
+        "by_day": {d: by_day[d] for d in sorted(by_day)[-30:]},
         "by_project": dict(sorted(by_project.items(), key=lambda kv: -kv[1])),
         "by_model": dict(sorted(by_model.items(), key=lambda kv: -kv[1])),
         "recent": recent[:20],
@@ -118,7 +118,7 @@ def store_stats():
 
 def window_stats():
     """Live window: freshest metrics record wins; state file is the fallback."""
-    tokens = messages = limit = 0
+    tokens = messages = limit = words = 0
     preview = []
     summaries = {"count": 0, "tokens": 0}
     path = os.path.join(STATE_DIR, "proxy_state.json")
@@ -127,6 +127,7 @@ def window_stats():
             data = json.load(f)
         msgs = data.get("messages", [])
         tokens = sum(len(str(m.get("content") or "")) // 4 for m in msgs)
+        words = sum(len(str(m.get("content") or "").split()) for m in msgs)
         messages = len(msgs)
         limit = data.get("context_limit", 65536)
         sums = data.get("summaries", [])
@@ -147,6 +148,7 @@ def window_stats():
             tokens = last["window_tokens"]
             messages = last.get("window_messages", messages)
     return {"tokens": tokens, "messages": messages, "limit": limit or 65536,
+            "words": words,
             "summaries": summaries, "preview": preview, "series": series}
 
 
@@ -191,12 +193,33 @@ def metrics_stats():
     hour_tokens = sum(r.get("prompt", 0) + r.get("completion", 0) for r in hour_recs)
     hour_tps = [r["tps"] for r in hour_recs if r.get("tps")]
 
+    # usage aggregates: daily / weekly / monthly, per-hour, per-model
+    dates = {str(r.get("ts", ""))[:10] for r in recs if r.get("ts")}
+    usage_days = len(dates)
+    avg_day = round(total_tokens / usage_days) if usage_days else 0
+
+    cut24 = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S")
+    recs24 = [r for r in recs if str(r.get("ts", "")) >= cut24]
+    tokens24 = sum(r.get("prompt", 0) + r.get("completion", 0) for r in recs24)
+    tps24 = [r["tps"] for r in recs24 if r.get("tps")]
+    active_hours24 = len({str(r.get("ts", ""))[11:13] for r in recs24 if r.get("ts")})
+
+    by_model_usage = {}
+    for r in recs:
+        key = r.get("model") or "unknown"
+        by_model_usage[key] = (by_model_usage.get(key, 0)
+                               + r.get("prompt", 0) + r.get("completion", 0))
+    by_model_usage = dict(sorted(by_model_usage.items(), key=lambda kv: -kv[1]))
+
+    user_words = [r["user_words"] for r in recs if r.get("user_words")]
+
     return {
         "requests": len(recs),
         "today_tokens": today_tokens,
         "total_tokens": total_tokens,
         "tps_last": tps_values[-1] if tps_values else None,
         "tps_avg": round(sum(tps_values[-50:]) / len(tps_values[-50:]), 1) if tps_values else None,
+        "tps_avg_24h": round(sum(tps24) / len(tps24), 1) if tps24 else None,
         "tps_series": tps_values[-80:],
         "total_prompt": sum(r.get("prompt", 0) for r in recs),
         "total_completion": sum(r.get("completion", 0) for r in recs),
@@ -206,6 +229,17 @@ def metrics_stats():
             "tps_avg": round(sum(hour_tps) / len(hour_tps), 1) if hour_tps else None,
             "records": len(hour_recs),
         },
+        "usage": {
+            "days": usage_days,
+            "avg_day": avg_day,
+            "avg_week": avg_day * 7,
+            "avg_month": avg_day * 30,
+            "tokens_24h": tokens24,
+            "tok_per_hour": round(tokens24 / active_hours24) if active_hours24 else None,
+            "active_hours_24h": active_hours24,
+        },
+        "by_model_usage": by_model_usage,
+        "user_words_avg": round(sum(user_words) / len(user_words)) if user_words else None,
     }
 
 
@@ -339,7 +373,7 @@ HTML = """<!DOCTYPE html>
   .chart .col span { font-size: 10px; color: var(--dim); white-space: nowrap; }
   .chart .col b { font-size: 10.5px; color: var(--text); font-weight: 600; }
 
-  .hbars .hrow { display: grid; grid-template-columns: 150px 1fr 110px; gap: 12px;
+  .hbars .hrow { display: grid; grid-template-columns: 140px 1fr 145px; gap: 12px;
     align-items: center; padding: 8px 0; font-size: 13px; }
   .hbars .hrow .name { color: var(--dim); overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
@@ -358,6 +392,9 @@ HTML = """<!DOCTYPE html>
   .empty { color: var(--dim); font-size: 13px; padding: 8px 0; }
 
   .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .row2 .panel { margin-top: 14px; }
+  @media (max-width: 900px) { .row2 { grid-template-columns: 1fr; } }
   .tab { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
     padding: 9px 20px; font-size: 13px; font-weight: 600; color: var(--dim);
     cursor: pointer; user-select: none; transition: border-color .15s, color .15s; }
@@ -440,33 +477,54 @@ HTML = """<!DOCTYPE html>
 
 <section id="tab-general" class="tabpane show">
 <div class="kpis">
+  <div class="kpi accent-hot">
+    <div class="label">Tokens in RAM</div>
+    <div class="value" id="k-ram">—</div>
+    <div class="foot" id="k-ram-f">—</div>
+  </div>
   <div class="kpi accent-cool">
-    <div class="label">Memory recorded</div>
-    <div class="value" id="k-total">—</div>
-    <div class="foot" id="k-total-f">—</div>
+    <div class="label">Tokens in storage</div>
+    <div class="value" id="k-sto">—</div>
+    <div class="foot" id="k-sto-f">—</div>
   </div>
   <div class="kpi accent-warm">
-    <div class="label">Tokens today</div>
-    <div class="value" id="k-today">—</div>
+    <div class="label">Avg tps — last 24h</div>
+    <div class="value" id="k-tps24">—</div>
+    <div class="foot" id="k-tps24-f">—</div>
+  </div>
+  <div class="kpi accent-warm">
+    <div class="label">Avg tokens / hour</div>
+    <div class="value" id="k-tokhr">—</div>
     <div class="minibars" id="k-today-chart"></div>
-    <div class="foot" id="k-today-f">—</div>
+    <div class="foot" id="k-tokhr-f">—</div>
+  </div>
+  <div class="kpi accent-warm">
+    <div class="label">Avg tokens / day</div>
+    <div class="value" id="k-tokday">—</div>
+    <div class="foot" id="k-tokday-f">—</div>
   </div>
   <div class="kpi accent-cool">
-    <div class="label">Storage used</div>
-    <div class="value" id="k-storage">—</div>
-    <div class="foot" id="k-storage-f">—</div>
+    <div class="label">Storage</div>
+    <div class="value" id="k-bytes">—</div>
+    <div class="foot" id="k-bytes-f">—</div>
   </div>
 </div>
 
 <div class="panel">
-  <h3>Tokens per day — last 14 days</h3>
+  <h3>Tokens per day — last 30 days</h3>
   <div class="chart" id="chart-days"></div>
 </div>
 
-<div class="panel">
-  <h3>Tokens by model — share of store</h3>
-  <div class="hbars" id="bars-model">
-    <div class="empty">store empty</div>
+<div class="row2">
+  <div class="panel">
+    <h3>Top models — usage share</h3>
+    <div class="hbars" id="bars-model">
+      <div class="empty">no usage yet</div>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>Words</h3>
+    <div class="statrows" id="words-stats"></div>
   </div>
 </div>
 </section>
@@ -559,28 +617,32 @@ function sparkline(elID, series, color) {
 async function load() {
   let d;
   try { d = await (await fetch("/api/stats")).json(); } catch(e) { return; }
-  const s = d.store, m = d.metrics;
+  const s = d.store, m = d.metrics, w = d.window, u = m.usage || {}, ram = d.ram;
 
-  // --- KPI 1: memory recorded ---
-  $("k-total").innerHTML = fmtT(s.total_tokens) + " <small>tok</small>";
-  $("k-total-f").textContent = `${s.sessions} sessions · ${s.days} days`;
+  // --- General: KPI tiles ---
+  $("k-ram").innerHTML = fmtT(w.tokens) + " <small>tok</small>";
+  $("k-ram-f").textContent = `${w.messages} messages · ${fmtT(w.words || 0)} words`;
 
-  // --- KPI 2: tokens today + little hourly graph + hourly/tps stats ---
-  $("k-today").innerHTML = fmtT(m.today_tokens) + " <small>tok</small>";
-  const dayVals = Object.values(s.by_day || {});
-  const avgDay = dayVals.length
-    ? Math.round(dayVals.reduce((a, v) => a + (v.tokens || 0), 0) / dayVals.length) : 0;
-  const lh = m.last_hour || { tokens: 0, tps_avg: null };
-  $("k-today-f").textContent =
-    `avg ${fmtT(avgDay)}/day · ${fmtT(lh.tokens)} tok/hr · ` +
-    (lh.tps_avg != null ? `${lh.tps_avg} tps over last hour` : "no tps yet");
+  $("k-sto").innerHTML = fmtT(s.total_tokens) + " <small>tok</small>";
+  $("k-sto-f").textContent = `≈${fmtT(Math.round(s.total_tokens * 0.75))} words · ${s.sessions} sessions`;
+
+  $("k-tps24").textContent = m.tps_avg_24h != null ? m.tps_avg_24h.toFixed(1) : "—";
+  $("k-tps24-f").textContent =
+    m.tps_last != null ? `last message: ${m.tps_last.toFixed(1)} tps` : "no completions yet";
+
+  $("k-tokhr").innerHTML = fmtT(u.tok_per_hour || 0) + " <small>/hr</small>";
+  $("k-tokhr-f").textContent = `today ${fmtT(m.today_tokens)} · ` +
+    (u.active_hours_24h ? `${u.active_hours_24h} active hours` : "no activity in 24h");
   mini(m.today_hourly || {});
 
-  // --- KPI 3: storage ---
-  $("k-storage").innerHTML = fmtB(s.total_bytes + s.extra_bytes) + " <small>disk</small>";
-  $("k-storage-f").textContent = `store ${fmtB(s.total_bytes)} · index+state ${fmtB(s.extra_bytes)}`;
+  $("k-tokday").innerHTML = fmtT(u.avg_day || 0) + " <small>/day</small>";
+  $("k-tokday-f").textContent =
+    `week ${fmtT(u.avg_week || 0)} · month ${fmtT(u.avg_month || 0)} · ${u.days || 0} days tracked`;
 
-  // --- tokens per day ---
+  $("k-bytes").innerHTML = fmtB(s.total_bytes + s.extra_bytes) + " <small>disk</small>";
+  $("k-bytes-f").textContent = `RAM ${fmtB(ram.text_bytes)} · store ${fmtB(s.total_bytes)}`;
+
+  // --- tokens per day (30) ---
   const days = Object.keys(s.by_day).sort();
   const dmax = Math.max(1, ...days.map(k => s.by_day[k].tokens));
   const today = new Date().toISOString().slice(0,10);
@@ -591,11 +653,19 @@ async function load() {
       <i style="height:${h}%"></i><span>${k.slice(5)}</span></div>`;
   }).join("") || '<div class="empty">no data yet</div>';
 
-  // --- tokens by model (percentages) ---
-  hbars(s.by_model);
+  // --- top models by usage + words panel ---
+  usageBars(m.by_model_usage || {}, u.days || 1);
+  $("words-stats").innerHTML = rows([
+    ["Words in RAM (live window)", fmtT(w.words || 0)],
+    ["Words on disk (store)", "≈" + fmtT(Math.round(s.total_tokens * 0.75))],
+    ["Avg words/hour → RAM", u.tok_per_hour != null
+      ? "≈" + fmtT(Math.round(u.tok_per_hour * 0.75)) : "—"],
+    ["Avg words/day → disk", "≈" + fmtT(Math.round((u.avg_day || 0) * 0.75))],
+    ["Avg user message", m.user_words_avg != null
+      ? fmtT(m.user_words_avg) + " words" : "—"],
+  ]);
 
   // --- KV cache pane ---
-  const w = d.window;
   const wpct = Math.min(100, (w.tokens / w.limit) * 100);
   $("kv-big").innerHTML = fmtT(w.tokens) +
     ` <small style="font-size:15px;color:var(--dim)">/ ${fmtT(w.limit)} tokens</small>`;
@@ -668,6 +738,26 @@ function hbars(byModel) {
       <div class="track"><i style="width:${Math.max(2, (v / max) * 100)}%;
         background:${HEX[i % HEX.length]}"></i></div>
       <div class="num"><b>${pct}%</b><span>${fmtT(v)}</span></div>
+    </div>`;
+  }).join("");
+}
+
+function usageBars(byUsage, days) {
+  const el = $("bars-model");
+  const all = Object.entries(byUsage || {});
+  if (!all.length) { el.innerHTML = '<div class="empty">no usage yet</div>'; return; }
+  const total = all.reduce((a, [, v]) => a + v, 0) || 1;
+  const entries = all.slice(0, 3); // top three most used
+  const max = Math.max(...entries.map(([, v]) => v)) || 1;
+  el.innerHTML = entries.map(([name, v], i) => {
+    const pct = ((v / total) * 100).toFixed(1);
+    const perDay = days ? fmtT(Math.round(v / days)) : "—";
+    return `
+    <div class="hrow">
+      <div class="name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+      <div class="track"><i style="width:${Math.max(2, (v / max) * 100)}%;
+        background:${HEX[i % HEX.length]}"></i></div>
+      <div class="num"><b>${pct}%</b><span>${perDay}/day</span></div>
     </div>`;
   }).join("");
 }

@@ -167,7 +167,7 @@ def idle_checker():
 
 def record_metric(prompt_tokens, completion_tokens, tps=None,
                   window_tokens=0, window_messages=0, model="",
-                  session="", kind=""):
+                  session="", kind="", user_words=0):
     """Append one line to metrics.jsonl (append-only, like everything else).
     Feeds the dashboard: per-message tps, daily totals, window size."""
     try:
@@ -182,6 +182,7 @@ def record_metric(prompt_tokens, completion_tokens, tps=None,
             "window_messages": window_messages,
             "session": session,
             "kind": kind,
+            "user_words": user_words,
         }
         with open(os.path.join(STATE_DIR, "metrics.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
@@ -430,6 +431,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
         roles = [m.get("role", "?") for m in messages]
         print(f"  Messages: {roles}")
 
+        # size of the latest user message (dashboard: avg message in words)
+        self._user_words = 0
+        for msg in reversed(messages):
+            if msg.get("role") == "user":
+                self._user_words = len(str(msg.get("content") or "").split())
+                break
+
         # Layer 1: always-on store overview - injected per request, never persisted
         outgoing = messages
         if MEMORY_ENABLED:
@@ -522,6 +530,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             model=data.get("model", ""),
             session=self._trinity["session"],
             kind=self._trinity["kind"],
+            user_words=getattr(self, "_user_words", 0),
         )
 
         resp_body = json.dumps(openai_resp).encode()
@@ -571,6 +580,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                     model=data.get("model", ""),
                                     session=getattr(self, "_trinity", {}).get("session", ""),
                                     kind=getattr(self, "_trinity", {}).get("kind", ""),
+                                    user_words=getattr(self, "_user_words", 0),
                                 )
                                 continue
                             delta = chunk.get("message", {})

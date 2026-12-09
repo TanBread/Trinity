@@ -44,7 +44,8 @@ def seed_state_and_metrics():
     with open(os.path.join(DASH_STATE, "metrics.jsonl"), "w") as f:
         today = time.strftime("%Y-%m-%dT%H:%M:%S")
         f.write(json.dumps({"ts": today, "model": "m", "prompt": 300, "completion": 50,
-                            "tps": 42.0, "window_tokens": 100, "window_messages": 3}) + "\n")
+                            "tps": 42.0, "window_tokens": 100, "window_messages": 3,
+                            "user_words": 42}) + "\n")
         f.write(json.dumps({"ts": today, "model": "m", "prompt": 200, "completion": 60,
                             "tps": 38.5, "window_tokens": 120, "window_messages": 4}) + "\n")
 
@@ -70,6 +71,13 @@ def test_stats_payload():
     assert m["today_tokens"] == 610, m["today_tokens"]
     assert isinstance(m["today_hourly"], dict) and m["today_hourly"], m
     assert "tokens" in m["last_hour"] and "tps_avg" in m["last_hour"], m["last_hour"]
+    # v4 General-tile stats
+    assert m["user_words_avg"] == 42, m["user_words_avg"]
+    assert m["usage"]["days"] == 1 and m["usage"]["avg_day"] == 610, m["usage"]
+    assert m["usage"]["avg_week"] == 4270 and m["usage"]["avg_month"] == 18300, m["usage"]
+    assert m["tps_avg_24h"] is not None, m
+    assert m["by_model_usage"] == {"m": 610}, m["by_model_usage"]
+    assert w["words"] == 1, w["words"]  # "x"*400 splits into a single word
     assert r["store_kv_bytes"] == 20 * dashboard.KV_BYTES_PER_TOKEN
     assert r["text_bytes"] == 120 * 4
     print("  stats: OK (store/window/metrics/ram all computed)")
@@ -89,8 +97,8 @@ def test_server_endpoints():
     base = f"http://127.0.0.1:{port}"
 
     status, body = get(base + "/")
-    assert status == 200 and b"Three tiers" in body and b'Tokens by model' in body
-    assert b'class="kpis"' in body and b'hdr-search' in body
+    assert status == 200 and b"Three tiers" in body and b"last 30 days" in body
+    assert b'class="kpis"' in body and b'hdr-search' in body and b">Words<" in body
     assert b"KV rent avoided" not in body, "old layout should be gone"
     assert b"cdn." not in body.lower(), "must be fully offline (no CDN)"
 
