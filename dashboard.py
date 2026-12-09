@@ -332,6 +332,7 @@ HTML = """<!DOCTYPE html>
     --text: #ececec; --dim: #8a8a92; --yellow: #f2c94c; --blue: #8ec9ff;
     --good: #3ddc84; --bad: #ff5c7a;
     --hot: #ff6b4a; --warm: #ffb84d; --cool: #4da3ff;
+    --kv: #380012; --ram: #045a6e; --store: #003826;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text);
@@ -342,9 +343,9 @@ HTML = """<!DOCTYPE html>
   .brand { display: flex; align-items: center; gap: 14px; }
   .logo { display: flex; flex-direction: column; gap: 3px; }
   .logo i { display: block; width: 30px; border-radius: 2px; }
-  .logo i:nth-child(1) { background: var(--hot); height: 7px; }
-  .logo i:nth-child(2) { background: var(--warm); height: 7px; width: 22px; }
-  .logo i:nth-child(3) { background: var(--cool); height: 7px; width: 14px; }
+  .logo i:nth-child(1) { background: var(--kv); height: 7px; }
+  .logo i:nth-child(2) { background: var(--ram); height: 7px; width: 22px; }
+  .logo i:nth-child(3) { background: var(--store); height: 7px; width: 14px; }
   h1 { font-size: 22px; letter-spacing: .5px; }
   .sub { color: var(--dim); font-size: 13px; }
   .hdr-search { flex: 1; display: flex; gap: 8px; max-width: 560px;
@@ -378,6 +379,9 @@ HTML = """<!DOCTYPE html>
   .kpi.accent-hot { border-top: 2px solid var(--hot); }
   .kpi.accent-warm { border-top: 2px solid var(--warm); }
   .kpi.accent-cool { border-top: 2px solid var(--cool); }
+  .kpi.accent-kv { border-top: 2px solid #c23a58; }
+  .kpi.accent-ram { border-top: 2px solid #22a3c4; }
+  .kpi.accent-store { border-top: 2px solid #1fb57e; }
 
   .minibars { display: flex; gap: 2px; align-items: flex-end; height: 34px; margin-top: 10px; }
   .minibars i { flex: 1; background: var(--warm); min-height: 2px; border-radius: 2px; opacity: .9; }
@@ -438,6 +442,12 @@ HTML = """<!DOCTYPE html>
   .tab:hover { border-color: #3a3a42; color: var(--text); }
   .tab.active { background: #20202a; color: var(--text); border-color: var(--cool);
     box-shadow: inset 0 -2px 0 var(--cool); }
+  .tab[data-tab="kv"].active { background: var(--kv); border-color: #7a2038;
+    box-shadow: inset 0 -2px 0 #c23a58; }
+  .tab[data-tab="ram"].active { background: var(--ram); border-color: #0a7d96;
+    box-shadow: inset 0 -2px 0 #22a3c4; }
+  .tab[data-tab="storage"].active { background: var(--store); border-color: #0a6b4a;
+    box-shadow: inset 0 -2px 0 #1fb57e; }
   section.tabpane { display: none; }
   section.tabpane.show { display: block; animation: drop .18s ease-out; }
   @keyframes drop { from { opacity: 0; transform: translateY(-7px); }
@@ -446,7 +456,7 @@ HTML = """<!DOCTYPE html>
   .bar { height: 12px; background: #101012; border-radius: 7px; margin: 14px 0 6px;
     position: relative; overflow: hidden; }
   .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 7px;
-    background: linear-gradient(90deg, var(--warm), var(--hot)); transition: width .5s; }
+    background: linear-gradient(90deg, var(--kv), var(--hot)); transition: width .5s; }
   .statrows .srow { display: flex; justify-content: space-between; padding: 10px 0;
     border-bottom: 1px solid #1e1e22; font-size: 13.5px; }
   .statrows .srow:last-child { border-bottom: 0; }
@@ -514,17 +524,17 @@ HTML = """<!DOCTYPE html>
 
 <section id="tab-general" class="tabpane show">
 <div class="kpis">
-  <div class="kpi accent-hot">
+  <div class="kpi accent-ram">
     <div class="label">Tokens in RAM</div>
     <div class="value" id="k-ram">—</div>
     <div class="foot" id="k-ram-f">—</div>
   </div>
-  <div class="kpi accent-cool">
+  <div class="kpi accent-store">
     <div class="label">Tokens in storage</div>
     <div class="value" id="k-sto">—</div>
     <div class="foot" id="k-sto-f">—</div>
   </div>
-  <div class="kpi accent-cool">
+  <div class="kpi accent-store">
     <div class="label">Storage</div>
     <div class="value" id="k-bytes">—</div>
     <div class="foot" id="k-bytes-f">—</div>
@@ -535,7 +545,7 @@ HTML = """<!DOCTYPE html>
       <div class="empty">no usage yet</div>
     </div>
   </div>
-  <div class="kpi accent-warm">
+  <div class="kpi accent-ram">
     <div class="label">Words</div>
     <div class="value" id="k-words">—</div>
     <div class="foot" id="k-words-f">—</div>
