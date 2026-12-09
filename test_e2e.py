@@ -19,6 +19,8 @@ E2E_ROOT = tempfile.mkdtemp(prefix="trinity_e2e_store_")
 E2E_STATE = tempfile.mkdtemp(prefix="trinity_e2e_state_")
 os.environ["TRINITY_STORE"] = E2E_ROOT
 os.environ["TRINITY_MEMORY"] = "1"
+# own port: the OpenCode plugin may be running a REAL proxy on 11435
+TEST_PORT = 11437
 
 import migrate
 import proxy
@@ -43,7 +45,7 @@ class FakeOllama(BaseHTTPRequestHandler):
 
 def post(payload, headers=None):
     req = urllib.request.Request(
-        "http://127.0.0.1:11435/v1/chat/completions",
+        f"http://127.0.0.1:{TEST_PORT}/v1/chat/completions",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", **(headers or {})},
     )
@@ -66,7 +68,7 @@ def test_e2e():
     proxy.SUMMARY_DIR = os.path.join(E2E_STATE, "summaries")
     proxy.conversation_state["context_limit"] = 200
     proxy.conversation_state["messages"] = []
-    p = HTTPServer(("127.0.0.1", 11435), proxy.ProxyHandler)
+    p = HTTPServer(("127.0.0.1", TEST_PORT), proxy.ProxyHandler)
     threading.Thread(target=p.serve_forever, daemon=True).start()
     time.sleep(0.2)
 

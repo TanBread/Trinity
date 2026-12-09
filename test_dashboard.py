@@ -65,6 +65,8 @@ def test_stats_payload():
     assert m["tps_last"] == 38.5, m
     assert abs(m["tps_avg"] - 40.25) < 0.06, m["tps_avg"]
     assert m["today_tokens"] == 610, m["today_tokens"]
+    assert isinstance(m["today_hourly"], dict) and m["today_hourly"], m
+    assert "tokens" in m["last_hour"] and "tps_avg" in m["last_hour"], m["last_hour"]
     assert r["store_kv_bytes"] == 20 * dashboard.KV_BYTES_PER_TOKEN
     assert r["text_bytes"] == 120 * 4
     print("  stats: OK (store/window/metrics/ram all computed)")
@@ -84,7 +86,9 @@ def test_server_endpoints():
     base = f"http://127.0.0.1:{port}"
 
     status, body = get(base + "/")
-    assert status == 200 and b"Three tiers" in body and b"KV rent avoided" in body
+    assert status == 200 and b"Three tiers" in body and b'Tokens by model' in body
+    assert b'class="kpis"' in body and b'hdr-search' in body
+    assert b"KV rent avoided" not in body, "old layout should be gone"
     assert b"cdn." not in body.lower(), "must be fully offline (no CDN)"
 
     status, body = get(base + "/api/stats")

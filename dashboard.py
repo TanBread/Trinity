@@ -1,8 +1,8 @@
 """
 Trinity Dashboard - the read-only window into the store.
 Web UI on port 11436 (stdlib http.server, no deps, no CDN - fully offline).
-Shows: memory stored, tokens/day, tokens per second per message, storage,
-the live window in RAM, the KV-rent counter, store search, update banner.
+Layout: search-in-header, 3 KPIs (memory / tokens-today+hourly / storage),
+tokens-per-day chart, tokens-by-model percentage bars.
 Run standalone: python dashboard.py   (proxy.py starts it automatically)
 """
 
@@ -12,6 +12,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 import index
@@ -68,6 +69,8 @@ def store_stats():
     total_bytes = total_tokens = sessions = 0
     projects = set()
     by_day = {}
+    by_project = {}
+    by_model = {}
     recent = []
     days = list_days(root)
     for day in days:
@@ -83,7 +86,10 @@ def store_stats():
             sessions += 1
             parts = name[:-3].split("_", 2)
             if len(parts) >= 3:
-                projects.add(parts[2])
+                model, project = parts[1], parts[2]
+                projects.add(project)
+                by_project[project] = by_project.get(project, 0) + tok
+                by_model[model] = by_model.get(model, 0) + tok
             d = by_day.setdefault(day, {"tokens": 0, "bytes": 0, "sessions": 0})
             d["tokens"] += tok
             d["bytes"] += size
@@ -105,6 +111,8 @@ def store_stats():
         "days": len(days),
         "projects": sorted(projects),
         "by_day": {d: by_day[d] for d in sorted(by_day)[-14:]},
+        "by_project": dict(sorted(by_project.items(), key=lambda kv: -kv[1])),
+        "by_model": dict(sorted(by_model.items(), key=lambda kv: -kv[1])),
         "recent": recent[:8],
     }
 
@@ -152,20 +160,41 @@ def _read_metrics(cap=1000):
 
 def metrics_stats():
     recs = _read_metrics()
-    today = time.strftime("%Y-%m-%d")
-    today_tokens = sum(r.get("prompt", 0) + r.get("completion", 0)
-                       for r in recs if str(r.get("ts", "")).startswith(today))
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    today_recs = [r for r in recs if str(r.get("ts", "")).startswith(today)]
+    today_tokens = sum(r.get("prompt", 0) + r.get("completion", 0) for r in today_recs)
     total_tokens = sum(r.get("prompt", 0) + r.get("completion", 0) for r in recs)
     tps_values = [r["tps"] for r in recs if r.get("tps")]
+
+    # hourly buckets for today (the little graph under tokens today)
+    hourly = {}
+    for r in today_recs:
+        ts = str(r.get("ts", ""))
+        hour = ts[11:13] if len(ts) >= 13 else "00"
+        hourly[hour] = hourly.get(hour, 0) + r.get("prompt", 0) + r.get("completion", 0)
+
+    # last 60 minutes: tokens + average tps "over that hour"
+    cutoff = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+    hour_recs = [r for r in recs if str(r.get("ts", "")) >= cutoff]
+    hour_tokens = sum(r.get("prompt", 0) + r.get("completion", 0) for r in hour_recs)
+    hour_tps = [r["tps"] for r in hour_recs if r.get("tps")]
+
     return {
         "requests": len(recs),
         "today_tokens": today_tokens,
         "total_tokens": total_tokens,
         "tps_last": tps_values[-1] if tps_values else None,
         "tps_avg": round(sum(tps_values[-50:]) / len(tps_values[-50:]), 1) if tps_values else None,
-        "tps_series": tps_values[-60:],
+        "tps_series": tps_values[-80:],
         "total_prompt": sum(r.get("prompt", 0) for r in recs),
         "total_completion": sum(r.get("completion", 0) for r in recs),
+        "today_hourly": hourly,
+        "last_hour": {
+            "tokens": hour_tokens,
+            "tps_avg": round(sum(hour_tps) / len(hour_tps), 1) if hour_tps else None,
+            "records": len(hour_recs),
+        },
     }
 
 
@@ -231,97 +260,110 @@ HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root {
-    --bg: #0b0e14; --card: #131826; --line: #1f2739; --text: #e6ebf5;
-    --dim: #8b94a7; --hot: #ff6b4a; --warm: #ffb84d; --cool: #4da3ff;
+    --bg: #0c0c0d; --panel: #161618; --line: #26262a;
+    --text: #ececec; --dim: #8a8a92; --yellow: #f2c94c; --blue: #8ec9ff;
     --good: #3ddc84; --bad: #ff5c7a;
+    --hot: #ff6b4a; --warm: #ffb84d; --cool: #4da3ff;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text);
     font: 14px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    padding: 24px 28px 40px; }
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; flex-wrap: wrap; }
+    padding: 18px 22px 36px; }
+
+  header { display: flex; align-items: center; gap: 18px; margin-bottom: 16px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 14px; }
   .logo { display: flex; flex-direction: column; gap: 3px; }
   .logo i { display: block; width: 30px; border-radius: 2px; }
   .logo i:nth-child(1) { background: var(--hot); height: 7px; }
   .logo i:nth-child(2) { background: var(--warm); height: 7px; width: 22px; }
   .logo i:nth-child(3) { background: var(--cool); height: 7px; width: 14px; }
-  h1 { font-size: 24px; letter-spacing: .5px; }
-  .sub { color: var(--dim); font-size: 13px; margin-left: 2px; }
+  h1 { font-size: 22px; letter-spacing: .5px; }
+  .sub { color: var(--dim); font-size: 13px; }
+  .hdr-search { flex: 1; display: flex; gap: 8px; max-width: 560px;
+    min-width: 260px; margin: 0 auto; }
+  .hdr-search input { flex: 1; background: #101012; border: 1px solid var(--line);
+    color: var(--text); border-radius: 8px; padding: 10px 14px; font-size: 14px; outline: none; }
+  .hdr-search input:focus { border-color: var(--cool); }
+  .health { margin-left: auto; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good);
     display: inline-block; margin-right: 6px; box-shadow: 0 0 8px var(--good); }
   .dot.off { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
-  #banner { display: none; margin: 14px 0; padding: 12px 16px; border-radius: 10px;
-    background: linear-gradient(90deg, #1c2a44, #16233a); border: 1px solid #2c4370;
-    align-items: center; gap: 12px; flex-wrap: wrap; }
-  #banner.show { display: flex; }
+
   button { background: var(--cool); color: #06101f; border: 0; border-radius: 8px;
-    padding: 8px 14px; font-weight: 700; cursor: pointer; font-size: 13px; }
+    padding: 9px 15px; font-weight: 700; cursor: pointer; font-size: 13px; }
   button.ghost { background: transparent; color: var(--cool); border: 1px solid var(--cool); }
   button:disabled { opacity: .5; cursor: default; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    gap: 14px; margin-top: 18px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-    padding: 16px 18px; position: relative; overflow: hidden; }
-  .card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
-    background: var(--accent, var(--cool)); }
-  .card .label { color: var(--dim); font-size: 11px; text-transform: uppercase;
-    letter-spacing: 1.2px; margin-bottom: 8px; }
-  .card .big { font-size: 30px; font-weight: 800; letter-spacing: -.5px; }
-  .card .big small { font-size: 15px; font-weight: 600; color: var(--dim); }
-  .card .note { color: var(--dim); font-size: 12px; margin-top: 6px; }
-  .bar { height: 8px; background: #0d1220; border-radius: 6px; margin-top: 10px;
-    position: relative; overflow: hidden; }
-  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px;
-    background: linear-gradient(90deg, var(--warm), var(--hot)); transition: width .6s; }
-  .bar u { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--dim);
-    text-decoration: none; }
-  .row2 { display: flex; gap: 18px; margin-top: 8px; }
-  .row2 div { flex: 1; }
-  .row2 b { display: block; font-size: 16px; }
-  .row2 span { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
-  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-    padding: 18px; margin-top: 14px; }
-  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1.2px;
-    color: var(--dim); margin-bottom: 14px; }
-  .cols { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
-  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
-  .chart { display: flex; align-items: flex-end; gap: 6px; height: 130px; }
-  .chart .col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px;
-    height: 100%; justify-content: flex-end; min-width: 0; }
+
+  #banner { display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 10px;
+    background: #1c2a44; border: 1px solid #2c4370;
+    align-items: center; gap: 12px; flex-wrap: wrap; }
+  #banner.show { display: flex; }
+
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 18px 16px; }
+  .kpi .label { color: var(--dim); font-size: 11px; text-transform: uppercase;
+    letter-spacing: 1.1px; margin-bottom: 8px; }
+  .kpi .value { font-size: 34px; font-weight: 800; letter-spacing: -.5px; line-height: 1.1; }
+  .kpi .value small { font-size: 14px; font-weight: 600; color: var(--dim); }
+  .kpi .foot { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .kpi.accent-hot { border-top: 2px solid var(--hot); }
+  .kpi.accent-warm { border-top: 2px solid var(--warm); }
+  .kpi.accent-cool { border-top: 2px solid var(--cool); }
+
+  .minibars { display: flex; gap: 2px; align-items: flex-end; height: 34px; margin-top: 10px; }
+  .minibars i { flex: 1; background: var(--warm); min-height: 2px; border-radius: 2px; opacity: .9; }
+  .minibars i.now { background: var(--blue); }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px 18px; margin-top: 14px; }
+  .panel h3 { font-size: 12.5px; color: #b9b9c0; font-weight: 600; margin-bottom: 14px; }
+
+  .chart { display: flex; align-items: flex-end; gap: 8px; height: 150px; }
+  .chart .col { flex: 1; display: flex; flex-direction: column; align-items: center;
+    gap: 6px; height: 100%; justify-content: flex-end; min-width: 0; }
   .chart .col i { display: block; width: 100%; border-radius: 4px 4px 0 0;
-    background: linear-gradient(180deg, var(--cool), #2a5f9e); min-height: 3px; }
-  .chart .col.today i { background: linear-gradient(180deg, var(--warm), #b07020); }
+    background: var(--yellow); min-height: 3px; }
+  .chart .col.today i { background: var(--blue); }
   .chart .col span { font-size: 10px; color: var(--dim); white-space: nowrap; }
-  .chart .col b { font-size: 10px; color: var(--text); font-weight: 600; }
-  svg.spark { width: 100%; height: 70px; display: block; }
-  .searchbox { display: flex; gap: 8px; }
-  .searchbox input { flex: 1; background: #0d1220; border: 1px solid var(--line);
-    color: var(--text); border-radius: 8px; padding: 10px 12px; font-size: 14px; outline: none; }
-  .searchbox input:focus { border-color: var(--cool); }
+  .chart .col b { font-size: 10.5px; color: var(--text); font-weight: 600; }
+
+  .hbars .hrow { display: grid; grid-template-columns: 150px 1fr 110px; gap: 12px;
+    align-items: center; padding: 8px 0; font-size: 13px; }
+  .hbars .hrow .name { color: var(--dim); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  .hbars .track { background: #101012; border-radius: 6px; height: 18px; position: relative; }
+  .hbars .track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px;
+    background: var(--blue); min-width: 2px; transition: width .5s; }
+  .hbars .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .hbars .num b { font-size: 15px; }
+  .hbars .num span { color: var(--dim); font-size: 11.5px; margin-left: 6px; }
+
   .hit { border-left: 3px solid var(--cool); padding: 8px 12px; margin-top: 8px;
-    background: #0f1422; border-radius: 0 8px 8px 0; }
+    background: #101012; border-radius: 0 8px 8px 0; }
   .hit .meta { font-size: 11px; color: var(--dim); margin-bottom: 3px; }
   .hit .meta b { color: var(--warm); font-weight: 600; }
   .hit .txt { font-size: 13px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--dim); font-size: 11px; text-transform: uppercase;
-    letter-spacing: 1px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
-  td { padding: 7px 8px; border-bottom: 1px solid #171e2e; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .tag { background: #1b2438; border: 1px solid #2a3b55; border-radius: 999px;
-    padding: 1px 8px; font-size: 11px; color: var(--cool); white-space: nowrap; }
-  footer { margin-top: 22px; color: var(--dim); font-size: 12px; display: flex;
-    gap: 18px; flex-wrap: wrap; align-items: center; }
-  footer code { background: #0d1220; padding: 2px 6px; border-radius: 5px; color: var(--warm); }
   .empty { color: var(--dim); font-size: 13px; padding: 8px 0; }
+
+  footer { margin-top: 20px; color: var(--dim); font-size: 12px; display: flex;
+    gap: 18px; flex-wrap: wrap; align-items: center; }
+  footer code { background: #101012; padding: 2px 6px; border-radius: 5px; color: var(--warm); }
 </style>
 </head>
 <body>
 <header>
-  <div class="logo"><i></i><i></i><i></i></div>
-  <h1>Trinity</h1>
-  <span class="sub">Three tiers. One memory.</span>
-  <span class="sub" style="margin-left:auto"><span class="dot" id="hdot"></span><span id="health">…</span></span>
+  <div class="brand">
+    <div class="logo"><i></i><i></i><i></i></div>
+    <h1>Trinity</h1>
+    <span class="sub">Three tiers. One memory.</span>
+  </div>
+  <div class="hdr-search">
+    <input id="q" placeholder="search everything you ever said…"
+           onkeydown="if(event.key==='Enter')doSearch()">
+    <button class="ghost" onclick="doSearch()">Recall</button>
+  </div>
+  <span class="sub health"><span class="dot" id="hdot"></span><span id="health">…</span></span>
 </header>
 
 <div id="banner">
@@ -331,64 +373,40 @@ HTML = """<!DOCTYPE html>
   <span id="upnote" class="sub"></span>
 </div>
 
-<div class="grid">
-  <div class="card" style="--accent: var(--cool)">
-    <div class="label">Memory recorded (store)</div>
-    <div class="big" id="s-total">—</div>
-    <div class="note" id="s-total-note">—</div>
-  </div>
-  <div class="card" style="--accent: var(--warm)">
-    <div class="label">Tokens today</div>
-    <div class="big" id="s-today">—</div>
-    <div class="note" id="s-today-note">—</div>
-  </div>
-  <div class="card" style="--accent: var(--hot)">
-    <div class="label">Live window (in RAM)</div>
-    <div class="big" id="s-window">—</div>
-    <div class="bar"><i id="s-window-bar" style="width:0%"></i><u id="s-window-mark" style="left:99%"></u></div>
-    <div class="note" id="s-window-note">—</div>
-  </div>
-  <div class="card" style="--accent: var(--hot)">
-    <div class="label">KV rent avoided</div>
-    <div class="big" id="s-rent">—</div>
-    <div class="note" id="s-rent-note">—</div>
-  </div>
-  <div class="card" style="--accent: var(--warm)">
-    <div class="label">Tokens / second</div>
-    <div class="big" id="s-tps">—</div>
-    <div class="note" id="s-tps-note">—</div>
-    <svg class="spark" id="s-spark" viewBox="0 0 300 70" preserveAspectRatio="none"></svg>
-  </div>
-  <div class="card" style="--accent: var(--cool)">
-    <div class="label">Storage used</div>
-    <div class="big" id="s-storage">—</div>
-    <div class="note" id="s-storage-note">—</div>
-  </div>
+<div class="panel" id="results" style="display:none">
+  <h3>Recall results</h3>
+  <div id="results-body"></div>
 </div>
 
-<div class="cols" style="margin-top:14px">
-  <div class="panel">
-    <h2>Tokens per day — last 14 days</h2>
-    <div class="chart" id="s-chart"></div>
+<div class="kpis">
+  <div class="kpi accent-cool">
+    <div class="label">Memory recorded</div>
+    <div class="value" id="k-total">—</div>
+    <div class="foot" id="k-total-f">—</div>
   </div>
-  <div class="panel">
-    <h2>Search the store</h2>
-    <div class="searchbox">
-      <input id="q" placeholder="anything you ever said… (e.g. password, decision, file.py)"
-             onkeydown="if(event.key==='Enter')doSearch()">
-      <button class="ghost" onclick="doSearch()">Recall</button>
-    </div>
-    <div id="results" class="empty">BM25 over every stored message — local, instant, private.</div>
+  <div class="kpi accent-warm">
+    <div class="label">Tokens today</div>
+    <div class="value" id="k-today">—</div>
+    <div class="minibars" id="k-today-chart"></div>
+    <div class="foot" id="k-today-f">—</div>
+  </div>
+  <div class="kpi accent-cool">
+    <div class="label">Storage used</div>
+    <div class="value" id="k-storage">—</div>
+    <div class="foot" id="k-storage-f">—</div>
   </div>
 </div>
 
 <div class="panel">
-  <h2>Recent sessions</h2>
-  <table>
-    <thead><tr><th>Day</th><th>Session</th><th>Model</th><th>Project</th>
-      <th style="text-align:right">Tokens</th><th style="text-align:right">Size</th></tr></thead>
-    <tbody id="s-recent"><tr><td colspan="6" class="empty">store empty</td></tr></tbody>
-  </table>
+  <h3>Tokens per day — last 14 days</h3>
+  <div class="chart" id="chart-days"></div>
+</div>
+
+<div class="panel">
+  <h3>Tokens by model — share of store</h3>
+  <div class="hbars" id="bars-model">
+    <div class="empty">store empty</div>
+  </div>
 </div>
 
 <footer>
@@ -404,90 +422,94 @@ const fmtT = n => n >= 1e9 ? (n/1e9).toFixed(2)+"B" : n >= 1e6 ? (n/1e6).toFixed
   : n >= 1e3 ? (n/1e3).toFixed(1)+"k" : String(n);
 const fmtB = b => b >= 1024**4 ? (b/1024**4).toFixed(2)+" TB" : b >= 1024**3 ? (b/1024**3).toFixed(2)+" GB"
   : b >= 1024**2 ? (b/1024**2).toFixed(1)+" MB" : b >= 1024 ? (b/1024).toFixed(1)+" KB" : b+" B";
+const HEX = ["#8ec9ff", "#f2c94c", "#3ddc84", "#ff6b4a", "#ffb84d", "#4da3ff"];
 
 async function load() {
   let d;
   try { d = await (await fetch("/api/stats")).json(); } catch(e) { return; }
-  const s = d.store, w = d.window, m = d.metrics, r = d.ram;
+  const s = d.store, m = d.metrics;
 
-  $("s-total").innerHTML = fmtT(s.total_tokens) + " <small>tokens</small>";
-  $("s-total-note").textContent =
-    `${s.sessions} sessions · ${s.days} days · ${s.projects.length} projects`;
+  // --- KPI 1: memory recorded ---
+  $("k-total").innerHTML = fmtT(s.total_tokens) + " <small>tok</small>";
+  $("k-total-f").textContent = `${s.sessions} sessions · ${s.days} days`;
 
-  $("s-today").innerHTML = fmtT(m.today_tokens) + " <small>tokens</small>";
-  $("s-today-note").textContent =
-    `${m.requests} requests · ${fmtT(m.total_prompt)} in / ${fmtT(m.total_completion)} out all-time`;
+  // --- KPI 2: tokens today + little hourly graph + hourly/tps stats ---
+  $("k-today").innerHTML = fmtT(m.today_tokens) + " <small>tok</small>";
+  const dayVals = Object.values(s.by_day || {});
+  const avgDay = dayVals.length
+    ? Math.round(dayVals.reduce((a, v) => a + (v.tokens || 0), 0) / dayVals.length) : 0;
+  const lh = m.last_hour || { tokens: 0, tps_avg: null };
+  $("k-today-f").textContent =
+    `avg ${fmtT(avgDay)}/day · ${fmtT(lh.tokens)} tok/hr · ` +
+    (lh.tps_avg != null ? `${lh.tps_avg} tps over last hour` : "no tps yet");
+  mini(m.today_hourly || {});
 
-  const pct = Math.min(100, (w.tokens / w.limit) * 100);
-  $("s-window").innerHTML = fmtT(w.tokens) + " <small>/ " + fmtT(w.limit) + "</small>";
-  $("s-window-bar").style.width = pct + "%";
-  $("s-window-note").textContent =
-    `${w.messages} messages · ${fmtB(r.text_bytes)} of text · ${pct.toFixed(1)}% of window`;
+  // --- KPI 3: storage ---
+  $("k-storage").innerHTML = fmtB(s.total_bytes + s.extra_bytes) + " <small>disk</small>";
+  $("k-storage-f").textContent = `store ${fmtB(s.total_bytes)} · index+state ${fmtB(s.extra_bytes)}`;
 
-  $("s-rent").innerHTML = fmtB(r.store_kv_bytes) + " <small>in attention</small>";
-  $("s-rent-note").textContent =
-    `the whole store, as KV cache — it actually costs ${fmtB(s.total_bytes)} of text`;
-
-  $("s-tps").textContent = m.tps_last != null ? m.tps_last.toFixed(1) : "—";
-  $("s-tps-note").textContent =
-    (m.tps_avg != null ? `avg ${m.tps_avg.toFixed(1)} / msg (last 50)` : "no completions yet");
-  spark(m.tps_series || []);
-
-  $("s-storage").innerHTML = fmtB(s.total_bytes + s.extra_bytes) + " <small>on disk</small>";
-  $("s-storage-note").textContent =
-    `store ${fmtB(s.total_bytes)} · index+state ${fmtB(s.extra_bytes)}`;
-
-  // daily chart
+  // --- tokens per day ---
   const days = Object.keys(s.by_day).sort();
-  const max = Math.max(1, ...days.map(k => s.by_day[k].tokens));
+  const dmax = Math.max(1, ...days.map(k => s.by_day[k].tokens));
   const today = new Date().toISOString().slice(0,10);
-  $("s-chart").innerHTML = days.map(k => {
+  $("chart-days").innerHTML = days.map(k => {
     const v = s.by_day[k].tokens;
-    const h = Math.max(3, Math.round((v / max) * 100));
+    const h = Math.max(3, Math.round((v / dmax) * 100));
     return `<div class="col ${k===today?'today':''}"><b>${v?fmtT(v):''}</b>
       <i style="height:${h}%"></i><span>${k.slice(5)}</span></div>`;
   }).join("") || '<div class="empty">no data yet</div>';
 
-  // recent sessions
-  $("s-recent").innerHTML = (s.recent.length ? s.recent : []).map(r => {
-    const parts = r.name.slice(0,-3).split("_");
-    return `<tr><td>${r.day}</td><td>${parts[0]}</td>
-      <td><span class="tag">${parts[1]||"?"}</span></td>
-      <td>${parts.slice(2).join("_")||"—"}</td>
-      <td class="num">${fmtT(r.tokens)}</td><td class="num">${fmtB(r.bytes)}</td></tr>`;
-  }).join("") || '<tr><td colspan="6" class="empty">store empty — start a session</td></tr>';
+  // --- tokens by model (percentages) ---
+  hbars(s.by_model);
 
   $("f-store").textContent = d.paths.store;
   $("f-state").textContent = d.paths.state;
-  $("health").textContent = (d.health.ollama ? "Ollama connected" : "Ollama offline");
+  $("health").textContent = d.health.ollama ? "Ollama connected" : "Ollama offline";
   $("hdot").className = "dot" + (d.health.ollama ? "" : " off");
 }
 
-function spark(series) {
-  const el = $("s-spark");
-  if (!series.length) { el.innerHTML = ""; return; }
-  const max = Math.max(...series), min = Math.min(...series);
-  const range = Math.max(1, max - min);
-  const pts = series.map((v,i) => {
-    const x = series.length > 1 ? (i/(series.length-1))*300 : 150;
-    const y = 66 - ((v-min)/range)*60;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  el.innerHTML = `<polyline points="${pts}" fill="none" stroke="var(--warm)"
-    stroke-width="2" stroke-linejoin="round"/>`;
+function mini(hourly) {
+  const now = new Date();
+  const cur = now.getHours();
+  const vals = [];
+  for (let h = 0; h <= cur; h++) vals.push(hourly[String(h).padStart(2, "0")] || 0);
+  const max = Math.max(1, ...vals);
+  $("k-today-chart").innerHTML = vals.map((v, i) =>
+    `<i class="${i === cur ? "now" : ""}" style="height:${Math.max(6, (v / max) * 100)}%"
+        title="${String(i).padStart(2, "0")}:00 — ${fmtT(v)} tok"></i>`).join("");
+}
+
+function hbars(byModel) {
+  const el = $("bars-model");
+  const entries = Object.entries(byModel || {});
+  if (!entries.length) { el.innerHTML = '<div class="empty">store empty</div>'; return; }
+  const total = entries.reduce((a, [, v]) => a + v, 0) || 1;
+  const max = Math.max(...entries.map(([, v]) => v)) || 1;
+  el.innerHTML = entries.map(([name, v], i) => {
+    const pct = ((v / total) * 100).toFixed(1);
+    return `
+    <div class="hrow">
+      <div class="name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+      <div class="track"><i style="width:${Math.max(2, (v / max) * 100)}%;
+        background:${HEX[i % HEX.length]}"></i></div>
+      <div class="num"><b>${pct}%</b><span>${fmtT(v)}</span></div>
+    </div>`;
+  }).join("");
 }
 
 async function doSearch() {
   const q = $("q").value.trim();
-  if (!q) return;
-  $("results").innerHTML = "searching…";
+  const panel = $("results");
+  if (!q) { panel.style.display = "none"; return; }
+  $("results-body").innerHTML = "searching…";
+  panel.style.display = "block";
   try {
     const hits = await (await fetch("/api/search?q=" + encodeURIComponent(q))).json();
-    $("results").innerHTML = hits.length ? hits.map(h => `
+    $("results-body").innerHTML = hits.length ? hits.map(h => `
       <div class="hit"><div class="meta"><b>${h.day}</b> · ${h.role} · ${h.project} · ${h.model}</div>
       <div class="txt">${escapeHtml(h.text).slice(0,240)}${h.text.length>240?'…':''}</div></div>`).join("")
       : '<div class="empty">no match — this one needs research.</div>';
-  } catch(e) { $("results").textContent = "search failed"; }
+  } catch(e) { $("results-body").textContent = "search failed"; }
 }
 function escapeHtml(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
 
