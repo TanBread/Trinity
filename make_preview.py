@@ -58,7 +58,8 @@ const MOCK = {
       tokens_24h: 67400, tok_per_hour: 8900, active_hours_24h: 8 },
     by_model_usage: {"qwen3-8b": 702000, "claude-sonnet-4-5": 380500,
       "glm-4.5-air": 158000},
-    user_words_avg: 84
+    user_words_avg: 84,
+    hourly_24h: __HOURLY24__
   },
   health: { ollama: true },
   paths: {
@@ -88,6 +89,21 @@ for _i in range(30):
 
 import json as _json
 MOCK = MOCK.replace("__BY_DAY__", _json.dumps(_by_day))
+
+# rolling24h hourly buckets (tokens + avg tps) for the two hourly graphs
+from datetime import datetime as _dt
+_hourly24 = []
+_base = _dt(2026, 12, 8, 15, 0, 0)
+for _i in range(23, -1, -1):
+    _k = _base - timedelta(hours=_i)
+    _busy = random.random() > 0.18
+    _hourly24.append({
+        "h": _k.strftime("%H"),
+        "label": _k.strftime("%m-%d %H"),
+        "tok": random.randint(2500, 16500) if _busy else 0,
+        "tps": round(random.uniform(33.0, 46.0), 1) if _busy else None,
+    })
+MOCK = MOCK.replace("__HOURLY24__", _json.dumps(_hourly24))
 
 html = dashboard.HTML
 assert OLD_FETCH in html, "fetch line changed - update make_preview.py"

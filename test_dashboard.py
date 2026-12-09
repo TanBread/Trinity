@@ -78,6 +78,10 @@ def test_stats_payload():
     assert m["tps_avg_24h"] is not None, m
     assert m["by_model_usage"] == {"m": 610}, m["by_model_usage"]
     assert w["words"] == 1, w["words"]  # "x"*400 splits into a single word
+    # rolling 24h hourly buckets for the graph panels
+    assert len(m["hourly_24h"]) == 24, len(m["hourly_24h"])
+    assert sum(x["tok"] for x in m["hourly_24h"]) == 610, m["hourly_24h"]
+    assert all("h" in x and "tps" in x for x in m["hourly_24h"])
     assert r["store_kv_bytes"] == 20 * dashboard.KV_BYTES_PER_TOKEN
     assert r["text_bytes"] == 120 * 4
     print("  stats: OK (store/window/metrics/ram all computed)")
