@@ -1,8 +1,0 @@
-Trinity proxy running on http://127.0.0.1:11435
-Forwarding to Ollama at http://localhost:11434
-Mode: desktop | Context: 65,536 tokens
-RAM: 9GB (30% of 31GB) | Idle timeout: 30min
-Dashboard: http://127.0.0.1:11436
-Press Ctrl+C to stop
-
-Dashboard: http://127.0.0.1:11436

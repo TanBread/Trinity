@@ -7,3 +7,6 @@ proxy_state.json
 # trinity runtime data (default home is %APPDATA%\Trinity)
 store/
 trinity_index.db
+
+# proxy runtime log (watchdog captures stdout/stderr here)
+trinity-proxy.log
