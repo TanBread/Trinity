@@ -166,7 +166,8 @@ def idle_checker():
 
 
 def record_metric(prompt_tokens, completion_tokens, tps=None,
-                  window_tokens=0, window_messages=0, model=""):
+                  window_tokens=0, window_messages=0, model="",
+                  session="", kind=""):
     """Append one line to metrics.jsonl (append-only, like everything else).
     Feeds the dashboard: per-message tps, daily totals, window size."""
     try:
@@ -179,6 +180,8 @@ def record_metric(prompt_tokens, completion_tokens, tps=None,
             "tps": round(tps, 1) if tps else None,
             "window_tokens": window_tokens,
             "window_messages": window_messages,
+            "session": session,
+            "kind": kind,
         }
         with open(os.path.join(STATE_DIR, "metrics.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
@@ -357,6 +360,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
         model = data.get("model", "")
         stream = data.get("stream", False)
 
+        # Identity headers from the OpenCode plugin (optional - standalone
+        # clients just fall back to the defaults)
+        self._trinity = {
+            "session": self.headers.get("X-Trinity-Session") or "",
+            "project": self.headers.get("X-Trinity-Project") or "",
+            "kind": self.headers.get("X-Trinity-Kind") or "",
+        }
+        project = self._trinity["project"] or MEMORY_PROJECT
+
         model_lower = model.lower()
         needs_tools_strip = any(n in model_lower for n in NO_TOOLS_MODELS)
         if needs_tools_strip:
@@ -393,7 +405,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 messages = migrate.reconcile(messages, state.get("messages") or [])
                 token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
                 messages, migrated, _ = migrate.maybe_migrate(
-                    messages, context_limit, model or "unknown", MEMORY_PROJECT
+                    messages, context_limit, model or "unknown", project,
+                    session=self._trinity["session"],
                 )
                 if migrated:
                     token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
@@ -507,6 +520,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             window_tokens=state["total_approx_tokens"],
             window_messages=len(state["messages"]),
             model=data.get("model", ""),
+            session=self._trinity["session"],
+            kind=self._trinity["kind"],
         )
 
         resp_body = json.dumps(openai_resp).encode()
@@ -554,6 +569,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                     window_tokens=conversation_state.get("total_approx_tokens", 0),
                                     window_messages=len(conversation_state.get("messages", [])),
                                     model=data.get("model", ""),
+                                    session=getattr(self, "_trinity", {}).get("session", ""),
+                                    kind=getattr(self, "_trinity", {}).get("kind", ""),
                                 )
                                 continue
                             delta = chunk.get("message", {})

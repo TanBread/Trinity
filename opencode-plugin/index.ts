@@ -1,0 +1,139 @@
+import { Plugin } from "@opencode/plugin"
+import { spawn, type ChildProcess } from "node:child_process"
+import net from "node:net"
+
+/**
+ * Trinity plugin - the OpenCode face of Trinity.
+ *
+ * 1. Auto-starts the Trinity proxy when OpenCode launches (port probe:
+ *    a proxy started standalone is respected, never duplicated).
+ * 2. Sends identity headers on every model request - the proxy keys
+ *    store containers and metrics by them.
+ * 3. Tracks time spent per chat (idle-gap accounting, same pattern as
+ *    the usage plugin): seconds land in plugin storage under `session/<id>`.
+ *
+ * Environment overrides:
+ *   TRINITY_PYTHON   path to python.exe
+ *   TRINITY_PROXY    path to proxy.py
+ */
+
+const PROXY_PORT = 11435
+const PYTHON =
+  process.env.TRINITY_PYTHON ??
+  "C:\\Users\\green\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+const PROXY_SCRIPT =
+  process.env.TRINITY_PROXY ??
+  "C:\\Users\\green\\Documents\\Default Project\\Trinity\\proxy.py"
+const IDLE_MS = 5 * 60_000 // activity gaps longer than this are not counted
+const FLUSH_MS = 15_000
+
+function portOpen(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: "127.0.0.1" }, () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.on("error", () => resolve(false))
+    socket.setTimeout(500, () => {
+      socket.destroy()
+      resolve(false)
+    })
+  })
+}
+
+function dirOf(path: string): string {
+  return path.replace(/[\\/][^\\/]+$/, "")
+}
+
+export default Plugin.define({
+  id: "trinity",
+  async setup(ctx) {
+    // --- 1. auto-start: OpenCode becomes the launcher ---
+    let child: ChildProcess | undefined
+    if (await portOpen(PROXY_PORT)) {
+      console.log(`[trinity] proxy already running on :${PROXY_PORT}`)
+    } else {
+      try {
+        child = spawn(PYTHON, [PROXY_SCRIPT], {
+          cwd: dirOf(PROXY_SCRIPT),
+          stdio: "ignore",
+          env: process.env,
+        })
+        child.on("error", (error) => console.error("[trinity] proxy spawn failed:", error))
+        child.unref?.()
+        console.log(`[trinity] proxy started on :${PROXY_PORT}`)
+      } catch (error) {
+        console.error("[trinity] proxy spawn failed:", error)
+      }
+    }
+
+    // --- 2. identity headers on every model request ---
+    const canonical = ctx.location.project?.canonical ?? ctx.location.directory ?? ""
+    const project = canonical.split(/[\\/]/).filter(Boolean).pop() || "default"
+
+    const headerRegistrations = [
+      await ctx.session.hook("http.request", (event) => {
+        event.request.headers.set("x-trinity-session", event.sessionID)
+        event.request.headers.set("x-trinity-project", project)
+        event.request.headers.set("x-trinity-kind", event.kind)
+      }),
+      await ctx.session.hook("model.request", (event) => {
+        event.headers["x-trinity-model"] = `${event.model.providerID}/${event.model.id}`
+      }),
+    ]
+
+    // --- 3. time spent per chat (idle-gap accounting) ---
+    const last = new Map<string, number>()
+    const pending = new Map<string, number>()
+    let chain: Promise<void> = Promise.resolve()
+
+    const note = (sessionID: string) => {
+      const now = Date.now()
+      const previous = last.get(sessionID)
+      last.set(sessionID, now)
+      if (previous === undefined) return
+      const gap = now - previous
+      if (gap <= 0 || gap > IDLE_MS) return
+      pending.set(sessionID, (pending.get(sessionID) ?? 0) + gap / 1000)
+    }
+
+    const flush = (): Promise<void> => {
+      if (pending.size === 0) return chain
+      const entries = [...pending]
+      pending.clear()
+      chain = chain
+        .then(async () => {
+          for (const [sessionID, seconds] of entries) {
+            const key = `session/${sessionID}`
+            const stored = await ctx.storage.get(key)
+            const base = typeof stored === "number" ? stored : 0
+            await ctx.storage.set(key, Math.round((base + seconds) * 10) / 10)
+          }
+        })
+        .catch((error) => console.error("[trinity] time flush failed:", error))
+      return chain
+    }
+
+    const timeRegistrations = [
+      await ctx.session.hook("prompt", (event) => note(event.sessionID)),
+      await ctx.session.hook("context", (event) => note(event.sessionID)),
+    ]
+
+    const timer = setInterval(() => void flush(), FLUSH_MS)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+
+    // --- cleanup: flush, dispose hooks, stop only the proxy WE started ---
+    return async () => {
+      clearInterval(timer)
+      for (const registration of [...headerRegistrations, ...timeRegistrations]) {
+        await registration.dispose()
+      }
+      for (const sessionID of [...last.keys()]) note(sessionID) // credit the final stretch
+      await flush()
+      if (child) {
+        child.kill()
+        console.log("[trinity] proxy stopped")
+      }
+    }
+  },
+})

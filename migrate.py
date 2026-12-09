@@ -60,7 +60,8 @@ def plan_eviction(chat, target_tokens):
     return b
 
 
-def maybe_migrate(messages, context_limit, model, project, root=None, force=False):
+def maybe_migrate(messages, context_limit, model, project, root=None, force=False,
+                  session=None):
     """The 99% handoff. Returns (kept_messages, migrated_count, container_path).
     Under threshold: untouched, zero cost. Unsafe boundary: skipped, logged."""
     if not messages:
@@ -78,7 +79,7 @@ def maybe_migrate(messages, context_limit, model, project, root=None, force=Fals
         return messages, 0, None
 
     evicted, kept = chat[:b], chat[b:]
-    path = open_container(model, project, root=root)
+    path = open_container(model, project, root=root, session=session)
     evicted_tokens = 0
     for msg in evicted:
         content = str(msg.get("content") or "")

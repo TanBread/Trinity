@@ -39,7 +39,7 @@ def container_filename(dt, model, project):
     return f"{time.strftime('%H%M%S', dt)}_{sanitize(model)}_{sanitize(project)}.md"
 
 
-def open_container(model, project, now=None, root=None):
+def open_container(model, project, now=None, root=None, session=None):
     """Create a NEW session container. Returns its path.
     Always creates a new file - never rewrites an existing one (sync-safe)."""
     root = root or STORE_ROOT
@@ -57,7 +57,8 @@ def open_container(model, project, now=None, root=None):
         f"created: {time.strftime('%Y-%m-%dT%H:%M:%S', now)}\n"
         f"model: {sanitize(model)}\n"
         f"project: {sanitize(project)}\n"
-        "---\n\n"
+        + (f"session: {sanitize(session)}\n" if session else "")
+        + "---\n\n"
     )
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(header)

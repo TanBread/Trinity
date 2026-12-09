@@ -41,11 +41,11 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.wfile.write(resp)
 
 
-def post(payload):
+def post(payload, headers=None):
     req = urllib.request.Request(
         "http://127.0.0.1:11435/v1/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **(headers or {})},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read())
@@ -87,7 +87,10 @@ def test_e2e():
     big = [{"role": "system", "content": "identity"}]
     big += [{"role": "user" if i % 2 == 0 else "assistant",
              "content": f"msg {i} " + "z" * 100} for i in range(30)]
-    r2 = post({"model": "fake", "messages": big, "stream": False})
+    r2 = post({"model": "fake", "messages": big, "stream": False},
+              headers={"X-Trinity-Session": "sess-42",
+                       "X-Trinity-Project": "voila",
+                       "X-Trinity-Kind": "primary"})
     assert r2["choices"][0]["message"]["content"] == "ok"
     sent2 = FakeOllama.last_request["messages"]
     assert len(sent2) < len(big), f"window did not shrink: {len(sent2)} vs {len(big)}"
@@ -97,11 +100,18 @@ def test_e2e():
     assert days, "migration created no day shard"
     sessions = list_sessions(days[-1], E2E_ROOT)
     assert len(sessions) >= 2, f"expected seed + migration containers: {sessions}"
+    # identity headers flow: project from the plugin tags the container name,
+    # session id lands in the frontmatter
+    newest_name = sessions[-1]
+    assert "_voila" in newest_name, f"project header not in name: {newest_name}"
+    with open(os.path.join(E2E_ROOT, days[-1], newest_name), "r", encoding="utf-8") as f:
+        head = f.read(300)
+    assert "session: sess-42" in head, f"session missing from frontmatter: {head}"
     # migrated messages are verbatim in the store
     from store import read_messages
-    migrated_msgs = read_messages(os.path.join(E2E_ROOT, days[-1], sessions[-1]))
+    migrated_msgs = read_messages(os.path.join(E2E_ROOT, days[-1], newest_name))
     assert any("msg 0" in m["content"] for m in migrated_msgs), migrated_msgs[:2]
-    print(f"  e2e migration: OK (31 msgs -> {len(sent2)} hot, {len(sessions)} containers)")
+    print(f"  e2e migration: OK (31 msgs -> {len(sent2)} hot, headers tagged {newest_name})")
 
     # --- request 3: full resend of our window + one new message -> reconcile ---
     window = list(proxy.conversation_state["messages"])
