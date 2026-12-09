@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { spawn, type ChildProcess } from "node:child_process"
+import { closeSync, openSync } from "node:fs"
 import net from "node:net"
 
 /**
@@ -52,17 +53,25 @@ export default Plugin.define({
   id: "trinity",
   async setup(ctx) {
     // --- 1. auto-start: OpenCode becomes the launcher ---
+    // Watchdog: if the proxy dies mid-session (crash, whatever), the next
+    // 60s tick respawns it. Output goes to trinity-proxy.log for diagnosis.
     let disposed = false
     let child: ChildProcess | undefined
 
+    const proxyLog = dirOf(PROXY_SCRIPT) + "\\trinity-proxy.log"
     const trySpawn = async (): Promise<void> => {
-      if (disposed || child || (await portOpen(PROXY_PORT))) return
+      if (disposed) return
+      if (child && child.exitCode === null) return // ours is alive
+      child = undefined
+      if (await portOpen(PROXY_PORT)) return // someone else's proxy is up
       try {
+        const logFd = openSync(proxyLog, "a")
         const spawned = spawn(PYTHON, [PROXY_SCRIPT], {
           cwd: dirOf(PROXY_SCRIPT),
-          stdio: "ignore",
-          env: process.env,
+          stdio: ["ignore", logFd, logFd],
+          env: { ...process.env, PYTHONUNBUFFERED: "1" },
         })
+        closeSync(logFd)
         spawned.on("error", (error) => console.error("[trinity] proxy spawn failed:", error))
         spawned.unref?.()
         await delay(1800)
@@ -72,7 +81,7 @@ export default Plugin.define({
         }
         if (await portOpen(PROXY_PORT)) {
           child = spawned
-          console.log(`[trinity] proxy started on :${PROXY_PORT}`)
+          console.log(`[trinity] proxy started on :${PROXY_PORT} (log: ${proxyLog})`)
         } else {
           spawned.kill()
           console.error(`[trinity] proxy did not come up (attempt on :${PROXY_PORT})`)
@@ -89,6 +98,9 @@ export default Plugin.define({
     // safety net: if cleanup ran AFTER this setup (port went dark late), spawn then
     const net2 = setTimeout(() => void trySpawn(), 4000)
     ;(net2 as unknown as { unref?: () => void }).unref?.()
+    // watchdog: dead proxy gets replaced within60s
+    const watchdog = setInterval(() => void trySpawn(), 60_000)
+    ;(watchdog as unknown as { unref?: () => void }).unref?.()
 
     // --- 2. identity headers on every model request ---
     const canonical = ctx.location.project?.canonical ?? ctx.location.directory ?? ""
@@ -149,6 +161,7 @@ export default Plugin.define({
     return async () => {
       disposed = true
       clearTimeout(net2)
+      clearInterval(watchdog)
       clearInterval(timer)
       for (const registration of [...headerRegistrations, ...timeRegistrations]) {
         await registration.dispose()
