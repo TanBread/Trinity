@@ -42,7 +42,23 @@ const MOCK = {
       {"day": "2026-12-06", "name": "220311_qwen3-8b_trinity.md", "tokens": 15300, "bytes": 61800}
     ]
   },
-  window: { tokens: 18400, messages: 42, limit: 65536 },
+  window: {
+    tokens: 18400, messages: 42, limit: 65536,
+    summaries: { count: 3, tokens: 1840 },
+    series: [3100,4200,5600,6900,8100,9400,10600,11900,4100,5300,6800,8200,
+      9700,11200,12600,5100,6400,7900,9300,10800,12100,4700,6100,7600,9100,
+      10500,12000,13400,5200,6700,8300,9900,11400,12900,6200,7800,9500,
+      11100,12700,14300,5600,7100,8700,10300,11900,13500,15100,6800,
+      8400,10100,11800,13600,15400,17200,18400],
+    preview: [
+      { role: "system", text: "You are an expert coding assistant working in the Trinity repo." },
+      { role: "user", text: "Refactor plan_eviction so tool pairs stay atomic across migration" },
+      { role: "assistant", text: "Done — plan_eviction now extends the boundary past consecutive tool results..." },
+      { role: "tool", text: "5 passed, 0 failed in test_migrate.py" },
+      { role: "user", text: "Great, run the full suite" },
+      { role: "assistant", text: "[tool calls]" }
+    ]
+  },
   metrics: {
     requests: 312, today_tokens: 67400, total_tokens: 1240500,
     tps_last: 42.7, tps_avg: 39.8,

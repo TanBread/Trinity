@@ -96,7 +96,6 @@ def store_stats():
             d["sessions"] += 1
             recent.append({"day": day, "name": name, "tokens": tok, "bytes": size})
     recent.sort(key=lambda r: (r["day"], r["name"]), reverse=True)
-
     extra_bytes = 0
     for f in ("trinity_index.db", "proxy_state.json", "metrics.jsonl"):
         p = os.path.join(STATE_DIR, f)
@@ -113,13 +112,15 @@ def store_stats():
         "by_day": {d: by_day[d] for d in sorted(by_day)[-14:]},
         "by_project": dict(sorted(by_project.items(), key=lambda kv: -kv[1])),
         "by_model": dict(sorted(by_model.items(), key=lambda kv: -kv[1])),
-        "recent": recent[:8],
+        "recent": recent[:20],
     }
 
 
 def window_stats():
     """Live window: freshest metrics record wins; state file is the fallback."""
     tokens = messages = limit = 0
+    preview = []
+    summaries = {"count": 0, "tokens": 0}
     path = os.path.join(STATE_DIR, "proxy_state.json")
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -128,15 +129,25 @@ def window_stats():
         tokens = sum(len(str(m.get("content") or "")) // 4 for m in msgs)
         messages = len(msgs)
         limit = data.get("context_limit", 65536)
+        sums = data.get("summaries", [])
+        summaries = {"count": len(sums),
+                     "tokens": sum(len(str(s)) // 4 for s in sums)}
+        for m in msgs[-12:]:
+            text = " ".join(str(m.get("content") or "").split())[:220]
+            if not text and m.get("tool_calls"):
+                text = "[tool calls]"
+            preview.append({"role": m.get("role", "?"), "text": text})
     except (OSError, json.JSONDecodeError):
         pass
-    recs = _read_metrics(cap=1)
+    recs = _read_metrics(cap=80)
+    series = [r.get("window_tokens", 0) for r in recs if r.get("window_tokens")]
     if recs:
         last = recs[-1]
         if last.get("window_tokens"):
             tokens = last["window_tokens"]
             messages = last.get("window_messages", messages)
-    return {"tokens": tokens, "messages": messages, "limit": limit or 65536}
+    return {"tokens": tokens, "messages": messages, "limit": limit or 65536,
+            "summaries": summaries, "preview": preview, "series": series}
 
 
 def _read_metrics(cap=1000):
@@ -346,6 +357,48 @@ HTML = """<!DOCTYPE html>
   .hit .txt { font-size: 13px; }
   .empty { color: var(--dim); font-size: 13px; padding: 8px 0; }
 
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .tab { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 9px 20px; font-size: 13px; font-weight: 600; color: var(--dim);
+    cursor: pointer; user-select: none; transition: border-color .15s, color .15s; }
+  .tab:hover { border-color: #3a3a42; color: var(--text); }
+  .tab.active { background: #20202a; color: var(--text); border-color: var(--cool);
+    box-shadow: inset 0 -2px 0 var(--cool); }
+  section.tabpane { display: none; }
+  section.tabpane.show { display: block; animation: drop .18s ease-out; }
+  @keyframes drop { from { opacity: 0; transform: translateY(-7px); }
+    to { opacity: 1; transform: none; } }
+
+  .bar { height: 12px; background: #101012; border-radius: 7px; margin: 14px 0 6px;
+    position: relative; overflow: hidden; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 7px;
+    background: linear-gradient(90deg, var(--warm), var(--hot)); transition: width .5s; }
+  .statrows .srow { display: flex; justify-content: space-between; padding: 10px 0;
+    border-bottom: 1px solid #1e1e22; font-size: 13.5px; }
+  .statrows .srow:last-child { border-bottom: 0; }
+  .statrows .srow span { color: var(--dim); }
+  .statrows .srow b { font-variant-numeric: tabular-nums; font-weight: 600; }
+  svg.line { width: 100%; height: 140px; display: block; }
+  .msgline { display: flex; gap: 12px; padding: 9px 0; border-bottom: 1px solid #1e1e22;
+    font-size: 13px; align-items: baseline; }
+  .msgline:last-child { border-bottom: 0; }
+  .msgline .role { flex: none; width: 76px; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .8px; }
+  .msgline .role.user { color: var(--blue); }
+  .msgline .role.assistant { color: var(--yellow); }
+  .msgline .role.system { color: var(--good); }
+  .msgline .role.tool { color: var(--dim); }
+  .msgline .snippet { color: #c9c9d1; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--dim); font-size: 11px; text-transform: uppercase;
+    letter-spacing: 1px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 7px 8px; border-bottom: 1px solid #1e1e22; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { background: #20202a; border: 1px solid #2f2f3a; border-radius: 999px;
+    padding: 1px 8px; font-size: 11px; color: var(--blue); white-space: nowrap; }
+
   footer { margin-top: 20px; color: var(--dim); font-size: 12px; display: flex;
     gap: 18px; flex-wrap: wrap; align-items: center; }
   footer code { background: #101012; padding: 2px 6px; border-radius: 5px; color: var(--warm); }
@@ -373,11 +426,19 @@ HTML = """<!DOCTYPE html>
   <span id="upnote" class="sub"></span>
 </div>
 
+<div class="tabs">
+  <div class="tab active" data-tab="general" onclick="switchTab('general')">General</div>
+  <div class="tab" data-tab="kv" onclick="switchTab('kv')">KV cache</div>
+  <div class="tab" data-tab="ram" onclick="switchTab('ram')">RAM</div>
+  <div class="tab" data-tab="storage" onclick="switchTab('storage')">Storage</div>
+</div>
+
 <div class="panel" id="results" style="display:none">
   <h3>Recall results</h3>
   <div id="results-body"></div>
 </div>
 
+<section id="tab-general" class="tabpane show">
 <div class="kpis">
   <div class="kpi accent-cool">
     <div class="label">Memory recorded</div>
@@ -408,6 +469,50 @@ HTML = """<!DOCTYPE html>
     <div class="empty">store empty</div>
   </div>
 </div>
+</section>
+
+<section id="tab-kv" class="tabpane">
+  <div class="panel">
+    <h3>KV cache — what's hot right now</h3>
+    <div class="value" style="font-size:30px;font-weight:800" id="kv-big">—</div>
+    <div class="bar"><i id="kv-bar" style="width:0%"></i></div>
+    <div class="statrows" id="kv-stats"></div>
+  </div>
+  <div class="panel">
+    <h3>Window size over time — every drop is a migration</h3>
+    <svg class="line" id="kv-line" viewBox="0 0 800 140" preserveAspectRatio="none"></svg>
+  </div>
+</section>
+
+<section id="tab-ram" class="tabpane">
+  <div class="panel">
+    <h3>RAM — the text your model is holding</h3>
+    <div class="statrows" id="ram-stats"></div>
+  </div>
+  <div class="panel">
+    <h3>Window contents — live messages in memory</h3>
+    <div id="ram-preview"><div class="empty">no state yet</div></div>
+  </div>
+</section>
+
+<section id="tab-storage" class="tabpane">
+  <div class="panel">
+    <h3>Store by day</h3>
+    <table>
+      <thead><tr><th>Day</th><th style="text-align:right">Sessions</th>
+        <th style="text-align:right">Tokens</th><th style="text-align:right">Size</th></tr></thead>
+      <tbody id="tbl-days"><tr><td colspan="4" class="empty">store empty</td></tr></tbody>
+    </table>
+  </div>
+  <div class="panel">
+    <h3>Latest sessions</h3>
+    <table>
+      <thead><tr><th>Day</th><th>Session</th><th>Model</th><th>Project</th>
+        <th style="text-align:right">Tokens</th><th style="text-align:right">Size</th></tr></thead>
+      <tbody id="tbl-sessions"><tr><td colspan="6" class="empty">store empty</td></tr></tbody>
+    </table>
+  </div>
+</section>
 
 <footer>
   <span id="f-version">—</span>
@@ -423,6 +528,33 @@ const fmtT = n => n >= 1e9 ? (n/1e9).toFixed(2)+"B" : n >= 1e6 ? (n/1e6).toFixed
 const fmtB = b => b >= 1024**4 ? (b/1024**4).toFixed(2)+" TB" : b >= 1024**3 ? (b/1024**3).toFixed(2)+" GB"
   : b >= 1024**2 ? (b/1024**2).toFixed(1)+" MB" : b >= 1024 ? (b/1024).toFixed(1)+" KB" : b+" B";
 const HEX = ["#8ec9ff", "#f2c94c", "#3ddc84", "#ff6b4a", "#ffb84d", "#4da3ff"];
+const rows = a => a.map(([k, v]) =>
+  `<div class="srow"><span>${k}</span><b>${v}</b></div>`).join("");
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach(t =>
+    t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".tabpane").forEach(s =>
+    s.classList.toggle("show", s.id === "tab-" + name));
+}
+
+function sparkline(elID, series, color) {
+  const el = $(elID);
+  if (!series || series.length < 2) {
+    el.innerHTML = '<text x="400" y="70" text-anchor="middle" fill="#8a8a92" font-size="13">no data yet</text>';
+    return;
+  }
+  const W = 800, H = 140, PAD = 10;
+  const max = Math.max(...series), min = Math.min(...series);
+  const range = Math.max(1e-9, max - min);
+  const pts = series.map((v, i) => {
+    const x = (i / (series.length - 1)) * W;
+    const y = H - PAD - ((v - min) / range) * (H - 2 * PAD);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+  el.innerHTML = `<polyline points="${pts}" fill="none" stroke="${color}"
+    stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+}
 
 async function load() {
   let d;
@@ -461,6 +593,49 @@ async function load() {
 
   // --- tokens by model (percentages) ---
   hbars(s.by_model);
+
+  // --- KV cache pane ---
+  const w = d.window;
+  const wpct = Math.min(100, (w.tokens / w.limit) * 100);
+  $("kv-big").innerHTML = fmtT(w.tokens) +
+    ` <small style="font-size:15px;color:var(--dim)">/ ${fmtT(w.limit)} tokens</small>`;
+  $("kv-bar").style.width = wpct + "%";
+  $("kv-stats").innerHTML = rows([
+    ["Window used", wpct.toFixed(1) + "%"],
+    ["Messages in window", String(w.messages)],
+    ["Equivalent as text", fmtB(w.tokens * 4)],
+    ["KV rent if kept in VRAM", fmtB(w.tokens * 131072)],
+    ["Last tps", m.tps_last != null ? m.tps_last.toFixed(1) : "—"],
+    ["Average tps (last 50)", m.tps_avg != null ? m.tps_avg.toFixed(1) : "—"],
+  ]);
+  sparkline("kv-line", w.series || [], "#ffb84d");
+
+  // --- RAM pane ---
+  const sm = w.summaries || { count: 0, tokens: 0 };
+  $("ram-stats").innerHTML = rows([
+    ["Window text", fmtB(d.ram.text_bytes)],
+    ["Summaries", `${sm.count} (~${fmtT(sm.tokens)} tok)`],
+    ["KV rent for this text", fmtB(d.ram.kv_bytes)],
+    ["Tier 3 store on disk", `${fmtB(s.total_bytes)} · ${fmtT(s.total_tokens)} tok`],
+  ]);
+  $("ram-preview").innerHTML = (w.preview || []).map(p =>
+    `<div class="msgline"><span class="role ${escapeHtml(p.role)}">${escapeHtml(p.role)}</span>` +
+    `<span class="snippet" title="${escapeHtml(p.text)}">${escapeHtml(p.text) || "[empty]"}</span></div>`
+  ).join("") || '<div class="empty">no state yet</div>';
+
+  // --- Storage pane ---
+  $("tbl-days").innerHTML = Object.keys(s.by_day).sort().reverse().map(k => {
+    const v = s.by_day[k];
+    return `<tr><td>${k}</td><td class="num">${v.sessions}</td>` +
+      `<td class="num">${fmtT(v.tokens)}</td><td class="num">${fmtB(v.bytes)}</td></tr>`;
+  }).join("") || '<tr><td colspan="4" class="empty">store empty</td></tr>';
+  $("tbl-sessions").innerHTML = (s.recent || []).map(row => {
+    const parts = row.name.slice(0, -3).split("_");
+    return `<tr><td>${row.day}</td><td>${parts[0]}</td>` +
+      `<td><span class="tag">${parts[1] || "?"}</span></td>` +
+      `<td>${parts.slice(2).join("_") || "—"}</td>` +
+      `<td class="num">${fmtT(row.tokens)}</td><td class="num">${fmtB(row.bytes)}</td></tr>`;
+  }).join("") || '<tr><td colspan="6" class="empty">store empty</td></tr>';
 
   $("f-store").textContent = d.paths.store;
   $("f-state").textContent = d.paths.state;

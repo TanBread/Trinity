@@ -5,8 +5,9 @@ import net from "node:net"
 /**
  * Trinity plugin - the OpenCode face of Trinity.
  *
- * 1. Auto-starts the Trinity proxy when OpenCode launches (port probe:
- *    a proxy started standalone is respected, never duplicated).
+ * 1. Auto-starts the Trinity proxy when OpenCode launches. Reload races are
+ *    handled: a predecessor's cleanup may kill its proxy AFTER this setup
+ *    probes, so spawn is delay-verified with a late safety-net re-check.
  * 2. Sends identity headers on every model request - the proxy keys
  *    store containers and metrics by them.
  * 3. Tracks time spent per chat (idle-gap accounting, same pattern as
@@ -45,27 +46,49 @@ function dirOf(path: string): string {
   return path.replace(/[\\/][^\\/]+$/, "")
 }
 
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
 export default Plugin.define({
   id: "trinity",
   async setup(ctx) {
     // --- 1. auto-start: OpenCode becomes the launcher ---
+    let disposed = false
     let child: ChildProcess | undefined
-    if (await portOpen(PROXY_PORT)) {
-      console.log(`[trinity] proxy already running on :${PROXY_PORT}`)
-    } else {
+
+    const trySpawn = async (): Promise<void> => {
+      if (disposed || child || (await portOpen(PROXY_PORT))) return
       try {
-        child = spawn(PYTHON, [PROXY_SCRIPT], {
+        const spawned = spawn(PYTHON, [PROXY_SCRIPT], {
           cwd: dirOf(PROXY_SCRIPT),
           stdio: "ignore",
           env: process.env,
         })
-        child.on("error", (error) => console.error("[trinity] proxy spawn failed:", error))
-        child.unref?.()
-        console.log(`[trinity] proxy started on :${PROXY_PORT}`)
+        spawned.on("error", (error) => console.error("[trinity] proxy spawn failed:", error))
+        spawned.unref?.()
+        await delay(1800)
+        if (disposed) {
+          spawned.kill()
+          return
+        }
+        if (await portOpen(PROXY_PORT)) {
+          child = spawned
+          console.log(`[trinity] proxy started on :${PROXY_PORT}`)
+        } else {
+          spawned.kill()
+          console.error(`[trinity] proxy did not come up (attempt on :${PROXY_PORT})`)
+        }
       } catch (error) {
         console.error("[trinity] proxy spawn failed:", error)
       }
     }
+
+    if (await portOpen(PROXY_PORT)) {
+      await delay(1200) // let a dying predecessor finish its cleanup
+    }
+    await trySpawn()
+    // safety net: if cleanup ran AFTER this setup (port went dark late), spawn then
+    const net2 = setTimeout(() => void trySpawn(), 4000)
+    ;(net2 as unknown as { unref?: () => void }).unref?.()
 
     // --- 2. identity headers on every model request ---
     const canonical = ctx.location.project?.canonical ?? ctx.location.directory ?? ""
@@ -124,6 +147,8 @@ export default Plugin.define({
 
     // --- cleanup: flush, dispose hooks, stop only the proxy WE started ---
     return async () => {
+      disposed = true
+      clearTimeout(net2)
       clearInterval(timer)
       for (const registration of [...headerRegistrations, ...timeRegistrations]) {
         await registration.dispose()

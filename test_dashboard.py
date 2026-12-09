@@ -62,6 +62,9 @@ def test_stats_payload():
     assert s["projects"] == ["voila"], s["projects"]
     assert len(s["by_day"]) == 2 and "2026-12-08" in s["by_day"]
     assert w["limit"] == 4096 and w["tokens"] == 120, w       # freshest = last metrics record
+    assert len(w["preview"]) == 1 and w["preview"][0]["role"] == "user", w
+    assert w["summaries"]["count"] == 0, w
+    assert len(w["series"]) == 2, w["series"]                 # both metrics records
     assert m["tps_last"] == 38.5, m
     assert abs(m["tps_avg"] - 40.25) < 0.06, m["tps_avg"]
     assert m["today_tokens"] == 610, m["today_tokens"]
