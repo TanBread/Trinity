@@ -48,9 +48,13 @@ def main():
             "limit": {"context": ctx, "output": min(ctx // 4, 8192)}
         }
 
+    # NOTE (Dec 2026): compaction.auto:false was removed. It applied
+    # project-wide and bricked cloud sessions (stuck at 100% context with
+    # nothing to compact them). Re-add ONLY when the real fix ships:
+    # proxy reports post-migration usage in stream responses, so OpenCode's
+    # meter reflects the evicted window and Trinity owns memory end-to-end.
     config = {
         "$schema": "https://opencode.ai/config.json",
-        "compaction": {"auto": False},
         "provider": {
             "ollama": {
                 "npm": "@ai-sdk/openai-compatible",
