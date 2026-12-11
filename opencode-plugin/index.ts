@@ -69,7 +69,9 @@ export default Plugin.define({
         const spawned = spawn(PYTHON, [PROXY_SCRIPT], {
           cwd: dirOf(PROXY_SCRIPT),
           stdio: ["ignore", logFd, logFd],
-          env: { ...process.env, PYTHONUNBUFFERED: "1" },
+          // silent mode: never pop a browser tab - the dashboard stays
+          // available at localhost:11436 for whenever it's wanted
+          env: { ...process.env, PYTHONUNBUFFERED: "1", TRINITY_DASHBOARD_OPEN: "0" },
         })
         closeSync(logFd)
         spawned.on("error", (error) => console.error("[trinity] proxy spawn failed:", error))
