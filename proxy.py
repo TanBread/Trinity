@@ -19,6 +19,7 @@ from threading import Lock, Thread, Timer
 import migrate
 import recall
 import index
+import store
 
 PROXY_PORT = 11435
 OLLAMA_URL = "http://localhost:11434"
@@ -248,7 +249,7 @@ def merge_summaries(model, summaries):
     return summaries
 
 
-def maybe_summarize(messages, model, context_limit):
+def maybe_summarize(messages, model, context_limit, project=""):
     state = conversation_state
     keep_recent = min(context_limit // 4, 8192)
     keep_count = max(keep_recent // 4, 2)
@@ -281,6 +282,12 @@ def maybe_summarize(messages, model, context_limit):
 
     summary = result["message"]["content"]
     print(" done.")
+
+    # v5: capture every compact into compacts.md (the quick-grab layer)
+    try:
+        store.append_compact(model, summary, project=project)
+    except Exception as e:
+        print(f"  compact capture error: {e}")
 
     state["summaries"].append(summary)
     state["compaction_count"] += 1
@@ -401,9 +408,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
             summarized = False
 
             if MEMORY_ENABLED:
-                # v4: our window is the truth - cut resent history to it, then
-                # migrate verbatim at 99% (lossy summarize = safety fallback only)
-                messages = migrate.reconcile(messages, state.get("messages") or [])
+                # v5: our window is the truth. Fresh messages are written
+                # through to day.md the moment they appear; eviction at 99%
+                # only shrinks the window (storage already has everything).
+                messages, fresh = migrate.reconcile(messages, state.get("messages") or [])
+                if fresh:
+                    try:
+                        store.append_fresh(model or "unknown", project, fresh)
+                    except Exception as e:
+                        print(f"  write-through error: {e}")
                 token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
                 messages, migrated, _ = migrate.maybe_migrate(
                     messages, context_limit, model or "unknown", project,
@@ -413,13 +426,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
                     summarized = True  # window shrank -> persist it
                 elif token_count > context_limit:
-                    messages, summarized = maybe_summarize(messages, model, context_limit)
+                    messages, summarized = maybe_summarize(messages, model, context_limit, project)
                     if summarized:
                         token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
             else:
                 token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
                 if token_count > context_limit:
-                    messages, summarized = maybe_summarize(messages, model, context_limit)
+                    messages, summarized = maybe_summarize(messages, model, context_limit, project)
                     if summarized:
                         token_count = sum(approx_tokens(m.get("content", "")) for m in messages)
 

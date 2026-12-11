@@ -64,17 +64,14 @@ def test_migration_happens():
         kept, n, path = migrate.maybe_migrate(msgs, context_limit=200, model="qwen3-8b",
                                               project="voila", root=root, force=True)
         assert n > 0, "expected eviction"
-        assert path is not None and os.path.exists(path)
+        assert path is None, "v5: eviction never writes - write-through already did"
         # system stays hot
         assert kept[0]["role"] == "system" and kept[0]["content"] == "You are Trinity."
-        # evicted content is verbatim in the store
-        stored = read_messages(path)
-        assert len(stored) == n
-        assert any("result 0" in m["content"] for m in stored)
         # kept window shrank below the keep target
         kept_tokens = sum(migrate.approx_tokens(str(m.get("content") or "")) for m in kept)
         assert kept_tokens <= int(200 * migrate.KEEP_TARGET) + 100, kept_tokens
-        print(f"  migration: OK ({n} msgs verbatim -> store, system kept, window shrunk)")
+        assert not os.listdir(root), "store must stay untouched by migration"
+        print(f"  eviction: OK ({n} msgs evicted, system kept, window shrunk, store untouched)")
 
 
 def test_tool_pairs_survive():
@@ -89,11 +86,10 @@ def test_tool_pairs_survive():
         # stronger: every kept tool result's call is kept
         kept_calls = sum(1 for m in kept if migrate.has_tool_calls(m))
         kept_results = sum(1 for m in kept if migrate.is_tool_result(m))
-        # and the store's last message is never a lone tool result before kept tools
-        stored = read_messages(path)
-        assert stored[0]["role"] == "assistant", "migration must start at a message boundary"
+        # pair atomicity is proven by assert_pairs_intact above; storage is
+        # write-through's job in v5, not migration's
         print(f"  pairs: OK (calls kept={kept_calls}, results kept={kept_results}, "
-              f"{n} migrated atomically)")
+              f"{n} evicted atomically)")
 
 
 def test_tail_is_all_tools_skips():
@@ -121,17 +117,21 @@ def test_reconcile():
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "a1"},
     ]
-    # client resends full history + one new message -> window + new tail
+    # client resends full history + one new message -> window + fresh tail
     incoming = [dict(m) for m in window] + [{"role": "user", "content": "q2"}]
-    out = migrate.reconcile(incoming, window)
-    assert [m["content"] for m in out] == ["identity", "q1", "a1", "q2"], out
-    # resend with nothing new -> window wins, no growth
-    out2 = migrate.reconcile([dict(m) for m in window], window)
-    assert [m["content"] for m in out2] == ["identity", "q1", "a1"]
-    # no match -> trust the client (never drop user data)
-    out3 = migrate.reconcile([{"role": "user", "content": "totally different"}], window)
-    assert out3[0]["content"] == "totally different"
-    print("  reconcile: OK (resent history cut, new tail kept, miss -> client)")
+    windowed, fresh = migrate.reconcile(incoming, window)
+    assert [m["content"] for m in windowed] == ["identity", "q1", "a1", "q2"], windowed
+    assert [m["content"] for m in fresh] == ["q2"], fresh  # only the new tail
+    # resend with nothing new -> window wins, zero fresh
+    windowed2, fresh2 = migrate.reconcile([dict(m) for m in window], window)
+    assert [m["content"] for m in windowed2] == ["identity", "q1", "a1"]
+    assert fresh2 == []
+    # no match -> trust the client (never drop user data; everything is new)
+    windowed3, fresh3 = migrate.reconcile(
+        [{"role": "user", "content": "totally different"}], window)
+    assert windowed3[0]["content"] == "totally different"
+    assert len(fresh3) == 1
+    print("  reconcile: OK (resent cut, fresh tail isolated, miss -> client)")
 
 
 if __name__ == "__main__":

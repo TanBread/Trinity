@@ -20,21 +20,21 @@ os.environ["TRINITY_STORE"] = DASH_ROOT
 import dashboard
 import index
 import updater
-from store import append_message, close_container, open_container
+from store import append_fresh
 
 FIXED = time.struct_time((2026, 12, 8, 10, 30, 0, 0, 342, -1))
 
 
 def seed_store():
-    path = open_container("qwen3-8b", "voila", now=FIXED, root=DASH_ROOT)
-    append_message(path, "user", "The launch code is zebrafish-9.", now=FIXED)
-    append_message(path, "assistant", "Filed.", now=FIXED)
-    close_container(path, message_count=2, token_count=12)
+    append_fresh("qwen3-8b", "voila", [
+        {"role": "user", "content": "The launch code is zebrafish-9."},
+        {"role": "assistant", "content": "Filed."},
+    ], root=DASH_ROOT, now=FIXED)
     # second day
     day2 = time.struct_time((2026, 12, 7, 9, 0, 0, 0, 341, -1))
-    p2 = open_container("claude", "voila", now=day2, root=DASH_ROOT)
-    append_message(p2, "user", "yesterday's note about gamma calibration", now=day2)
-    close_container(p2, message_count=1, token_count=8)
+    append_fresh("claude", "voila", [
+        {"role": "user", "content": "yesterday's note about gamma calibration"},
+    ], root=DASH_ROOT, now=day2)
 
 
 def seed_state_and_metrics():
@@ -58,9 +58,10 @@ def get(url):
 def test_stats_payload():
     payload = dashboard.stats()
     s, w, m, r = payload["store"], payload["window"], payload["metrics"], payload["ram"]
-    assert s["total_tokens"] == 20, s["total_tokens"]          # 12 + 8 footer tokens
+    assert s["total_tokens"] == 18, s["total_tokens"]   # parse-based: 7+1+10
     assert s["sessions"] == 2 and s["days"] == 2, s
-    assert s["projects"] == ["voila"], s["projects"]
+    assert s["projects"] == [], s["projects"]           # new scheme: no filename projects
+    assert s["by_model"] == {"qwen3-8b": 8, "claude": 10}, s["by_model"]
     assert len(s["by_day"]) == 2 and "2026-12-08" in s["by_day"]
     assert w["limit"] == 4096 and w["tokens"] == 120, w       # freshest = last metrics record
     assert len(w["preview"]) == 1 and w["preview"][0]["role"] == "user", w
@@ -82,7 +83,7 @@ def test_stats_payload():
     assert len(m["hourly_24h"]) == 24, len(m["hourly_24h"])
     assert sum(x["tok"] for x in m["hourly_24h"]) == 610, m["hourly_24h"]
     assert all("h" in x and "tps" in x for x in m["hourly_24h"])
-    assert r["store_kv_bytes"] == 20 * dashboard.KV_BYTES_PER_TOKEN
+    assert r["store_kv_bytes"] == 18 * dashboard.KV_BYTES_PER_TOKEN
     assert r["text_bytes"] == 120 * 4
     print("  stats: OK (store/window/metrics/ram all computed)")
 
@@ -108,7 +109,7 @@ def test_server_endpoints():
 
     status, body = get(base + "/api/stats")
     data = json.loads(body)
-    assert data["store"]["total_tokens"] == 20
+    assert data["store"]["total_tokens"] == 18
     assert data["paths"]["store"] == DASH_ROOT
 
     status, body = get(base + "/api/search?q=zebrafish-9")

@@ -17,7 +17,7 @@ os.environ["TRINITY_STORE"] = tempfile.mkdtemp(prefix="trinity_demo_store_")
 os.environ["TRINITY_DASHBOARD_PORT"] = "11466"
 
 import dashboard  # noqa: E402  (env must be set first)
-from store import append_message, close_container, open_container  # noqa: E402
+from store import append_entry, session_file  # noqa: E402
 
 DAYS = [
     (2026, 12, 4, "Trinity planning: verbatim migration chosen over summarization"),
@@ -45,12 +45,10 @@ def seed():
         now = time.struct_time((y, mo, d, 9 + i, 15, 0, 0, 0, -1))
         model = ["qwen3-8b", "claude-sonnet-4-5", "qwen3-8b", "glm-4.5-air", "qwen3-8b"][i]
         project = ["trinity", "trinity", "trinity", "voila", "trinity"][i]
-        p = open_container(model, project, now=now, root=root)
+        path = session_file(now, model, root=root)
         for j, (role, content) in enumerate(MESSAGES):
             ts = time.struct_time((y, mo, d, 9 + i, 15 + j, 0, 0, 0, -1))
-            append_message(p, role, content, now=ts)
-        close_container(p, message_count=len(MESSAGES),
-                        token_count=sum(len(c) // 4 for _, c in MESSAGES))
+            append_entry(path, role, content, project=project, now=ts)
 
     # fake metrics so tps/chart cards have life
     state_dir = dashboard.STATE_DIR

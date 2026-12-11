@@ -17,7 +17,8 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 
 import index
 import updater
-from store import STATE_DIR, STORE_ROOT, list_days, list_sessions
+from store import (STATE_DIR, STORE_ROOT, file_tokens, iter_store_files,
+                   list_days)
 
 DASHBOARD_PORT = int(os.environ.get("TRINITY_DASHBOARD_PORT", "11436"))
 KV_BYTES_PER_TOKEN = 128 * 1024   # 8B-class fp16 - the pitch number
@@ -73,29 +74,33 @@ def store_stats():
     by_model = {}
     recent = []
     days = list_days(root)
-    for day in days:
-        for name in list_sessions(day, root):
-            p = os.path.join(root, day, name)
-            try:
-                size = os.path.getsize(p)
-            except OSError:
-                continue
-            tok = _footer_tokens(p)
-            total_bytes += size
-            total_tokens += tok
-            sessions += 1
-            parts = name[:-3].split("_", 2)
-            if len(parts) >= 3:
-                model, project = parts[1], parts[2]
-                projects.add(project)
-                by_project[project] = by_project.get(project, 0) + tok
-                by_model[model] = by_model.get(model, 0) + tok
-            d = by_day.setdefault(day, {"tokens": 0, "bytes": 0, "sessions": 0})
-            d["tokens"] += tok
-            d["bytes"] += size
-            d["sessions"] += 1
-            recent.append({"day": day, "name": name, "tokens": tok, "bytes": size})
-    recent.sort(key=lambda r: (r["day"], r["name"]), reverse=True)
+    for day, model, path in iter_store_files(root):
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        tok = file_tokens(path)
+        total_bytes += size
+        total_tokens += tok
+        sessions += 1
+        fname = os.path.basename(path)
+        if model == "":  # legacy flat container: HHMMSS_model_project.md
+            parts = fname[:-3].split("_", 2)
+            mname = parts[1] if len(parts) >= 3 else "unknown"
+            proj = parts[2] if len(parts) >= 3 else "unknown"
+            label = parts[0] if parts else fname
+            projects.add(proj)
+            by_project[proj] = by_project.get(proj, 0) + tok
+        else:            # new scheme: day/model/day.md | compacts.md
+            mname, proj, label = model, "", fname
+        by_model[mname] = by_model.get(mname, 0) + tok
+        d = by_day.setdefault(day, {"tokens": 0, "bytes": 0, "sessions": 0})
+        d["tokens"] += tok
+        d["bytes"] += size
+        d["sessions"] += 1
+        recent.append({"day": day, "label": label, "model": mname,
+                       "project": proj, "tokens": tok, "bytes": size})
+    recent.sort(key=lambda r: (r["day"], r["label"], r["model"]), reverse=True)
     extra_bytes = 0
     for f in ("trinity_index.db", "proxy_state.json", "metrics.jsonl"):
         p = os.path.join(STATE_DIR, f)
@@ -760,13 +765,12 @@ async function load() {
     return `<tr><td>${k}</td><td class="num">${v.sessions}</td>` +
       `<td class="num">${fmtT(v.tokens)}</td><td class="num">${fmtB(v.bytes)}</td></tr>`;
   }).join("") || '<tr><td colspan="4" class="empty">store empty</td></tr>';
-  $("tbl-sessions").innerHTML = (s.recent || []).map(row => {
-    const parts = row.name.slice(0, -3).split("_");
-    return `<tr><td>${row.day}</td><td>${parts[0]}</td>` +
-      `<td><span class="tag">${parts[1] || "?"}</span></td>` +
-      `<td>${parts.slice(2).join("_") || "—"}</td>` +
-      `<td class="num">${fmtT(row.tokens)}</td><td class="num">${fmtB(row.bytes)}</td></tr>`;
-  }).join("") || '<tr><td colspan="6" class="empty">store empty</td></tr>';
+  $("tbl-sessions").innerHTML = (s.recent || []).map(row =>
+    `<tr><td>${row.day}</td><td>${escapeHtml(row.label)}</td>` +
+    `<td><span class="tag">${escapeHtml(row.model || "?")}</span></td>` +
+    `<td>${escapeHtml(row.project || "—")}</td>` +
+    `<td class="num">${fmtT(row.tokens)}</td><td class="num">${fmtB(row.bytes)}</td></tr>`
+  ).join("") || '<tr><td colspan="6" class="empty">store empty</td></tr>';
 
   $("f-store").textContent = d.paths.store;
   $("f-state").textContent = d.paths.state;
