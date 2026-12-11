@@ -10,3 +10,4 @@ trinity_index.db
 
 # proxy runtime log (watchdog captures stdout/stderr here)
 trinity-proxy.log
+trinity-proxy.log.err
