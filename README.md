@@ -51,6 +51,12 @@ python proxy.py [context_limit] [desktop|server]
 
 Then point OpenCode (or any OpenAI client) at `http://localhost:11435`.
 
+**Background mode (recommended):** run `trinity-tray.ps1` — tray icon with
+watchdog (respawns the proxy within 60s), autostart via the Startup
+shortcut, silent by default. The dashboard attaches on demand at
+`http://127.0.0.1:11436`; closing it changes nothing — the work is all
+background. "Close tray" keeps Trinity running; "Stop Trinity" ends it.
+
 **Environment:**
 
 | Var | Default | Meaning |
