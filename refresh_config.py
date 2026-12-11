@@ -48,22 +48,25 @@ def main():
             "limit": {"context": ctx, "output": min(ctx // 4, 8192)}
         }
 
-    # NOTE (Dec 2026): compaction.auto:false was removed. It applied
-    # project-wide and bricked cloud sessions (stuck at 100% context with
-    # nothing to compact them). Re-add ONLY when the real fix ships:
-    # proxy reports post-migration usage in stream responses, so OpenCode's
-    # meter reflects the evicted window and Trinity owns memory end-to-end.
-    config = {
-        "$schema": "https://opencode.ai/config.json",
-        "provider": {
-            "ollama": {
-                "npm": "@ai-sdk/openai-compatible",
-                "name": "Ollama (local via Trinity)",
-                "options": {"baseURL": OLLAMA_URL},
-                "models": model_dict
-            }
-        }
-    }
+    # MERGE, never wipe: preserve provider overrides (e.g. opencode-go
+    # settings.baseURL -> Trinity) and anything else already configured.
+    try:
+        with open(CONFIG_PATH, "r") as f:
+            config = json.load(f)
+        if not isinstance(config, dict):
+            config = {}
+    except (OSError, json.JSONDecodeError):
+        config = {}
+
+    config.setdefault("$schema", "https://opencode.ai/config.json")
+    providers = config.setdefault("provider", {})
+    providers.setdefault("ollama", {})
+    providers["ollama"].update({
+        "npm": "@ai-sdk/openai-compatible",
+        "name": "Ollama (local via Trinity)",
+        "options": {"baseURL": OLLAMA_URL},
+        "models": model_dict
+    })
 
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
     with open(CONFIG_PATH, "w") as f:

@@ -1,0 +1,38 @@
+{
+  "_readme": [
+    "Trinity routing table. The proxy picks an upstream by model id:",
+    "1. model contains ':'        -> Ollama (Ollama model tags are the signal)",
+    "2. first route whose match_any has a substring hit -> that upstream",
+    "3. otherwise -> default (Ollama)",
+    "dialect: 'ollama' = convert to native /api/chat (eval_count tps)",
+    "dialect: 'openai' = passthrough OpenAI format (auth headers forwarded)",
+    "Edits apply on proxy restart (tray watchdog respawns it within 60s)."
+  ],
+  "default": {
+    "upstream": "http://localhost:11434",
+    "dialect": "ollama"
+  },
+  "routes": [
+    {
+      "name": "opencode-go",
+      "match_any": [
+        "mimo", "kimi", "deepseek", "gpt-", "grok", "glm-", "gemini",
+        "claude", "qwen3.7", "qwen3.8", "qwen4", "minimax", "step-",
+        "longcat", "hy3", "hy4", "beam", "muse", "space-bunny",
+        "cat-jam", "crouton", "subq", "hungerg", "iceman", "exo",
+        "hermes", "crouton"
+      ],
+      "upstream": "https://opencode.ai/inference/go/openai/v1",
+      "dialect": "openai"
+    },
+    {
+      "name": "opencode-free",
+      "match_any": [
+        "mimo-v2.5-free", "minimax-m2.5-free", "glm-5-free",
+        "grok-code", "gemini-3-flash"
+      ],
+      "upstream": "https://opencode.ai/inference/openai/v1",
+      "dialect": "openai"
+    }
+  ]
+}
