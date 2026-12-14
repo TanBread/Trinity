@@ -690,11 +690,9 @@ def main():
         try:
             import dashboard
             Thread(target=dashboard.start_dashboard, daemon=True).start()
-            if os.environ.get("TRINITY_DASHBOARD_OPEN", "1") != "0":
-                Timer(1.5, lambda: __import__("webbrowser").open(dashboard.url())).start()
-            print(f"Dashboard: {dashboard.url()}")
+            print(f"Stats API: {dashboard.url()}")
         except Exception as e:
-            print(f"  dashboard failed to start: {e}")
+            print(f"  stats API failed to start: {e}")
 
     print("Press Ctrl+C to stop\n")
 

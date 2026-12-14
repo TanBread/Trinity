@@ -102,10 +102,8 @@ def test_server_endpoints():
     base = f"http://127.0.0.1:{port}"
 
     status, body = get(base + "/")
-    assert status == 200 and b"Three tiers" in body and b"last 30 days" in body
-    assert b'class="kpis"' in body and b'hdr-search' in body and b">Words<" in body
-    assert b"KV rent avoided" not in body, "old layout should be gone"
-    assert b"cdn." not in body.lower(), "must be fully offline (no CDN)"
+    assert status == 200 and b"stats API" in body  # web UI purged -> text hint
+    assert b"<!DOCTYPE" not in body.lower()
 
     status, body = get(base + "/api/stats")
     data = json.loads(body)

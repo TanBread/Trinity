@@ -53,8 +53,8 @@ $notify.Text = "Trinity - starting..."
 $notify.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$itemDash = $menu.Items.Add("Open dashboard")
-$itemDash.Add_Click({ Start-Process "http://127.0.0.1:11436" })
+$itemDash = $menu.Items.Add("Open Trinity GUI")
+$itemDash.Add_Click({ Start-Process -FilePath ($Python -replace "python\.exe$", "pythonw.exe") -ArgumentList "`"$Repo\gui.py`"" })
 $itemLog = $menu.Items.Add("Open log")
 $itemLog.Add_Click({ Start-Process notepad.exe -ArgumentList "`"$Log`"" })
 $menu.Items.Add("-") | Out-Null
